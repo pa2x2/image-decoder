@@ -5,7 +5,7 @@ include(ExternalProject)
 # ExternalProject builds it with this build's toolchain and flags.
 FetchContent_Declare(libjpeg-turbo
   GIT_REPOSITORY  https://github.com/libjpeg-turbo/libjpeg-turbo
-  GIT_TAG         3.2.1
+  GIT_TAG         3.2.2
   SOURCE_SUBDIR   built-by-external-project
   SUBBUILD_DIR    subbuild
 )
