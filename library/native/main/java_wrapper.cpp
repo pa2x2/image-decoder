@@ -187,6 +187,32 @@ Java_tachiyomi_decoder_NativeImageDecoder_nativeDecode(
   return target;
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_tachiyomi_decoder_NativeImageDecoder_nativeFindBorders(
+    JNIEnv* env, jclass, jobject target, jint width, jint height,
+    jintArray boundsArray) {
+  if (width <= 0 || height <= 0 || env->GetArrayLength(boundsArray) < 4) {
+    return false;
+  }
+  LockedPixels locked{};
+  if (!lock_pixel_target(env, target, width, height, &locked)) {
+    return false;
+  }
+  const Rect bounds =
+      findBorders(RgbaPixels{.pixels = locked.pixels, .stride = locked.stride},
+                  static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+  unlock_pixel_target(env, target);
+
+  const jint values[4] = {
+      static_cast<jint>(bounds.x),
+      static_cast<jint>(bounds.y),
+      static_cast<jint>(bounds.x + bounds.width),
+      static_cast<jint>(bounds.y + bounds.height),
+  };
+  env->SetIntArrayRegion(boundsArray, 0, 4, values);
+  return true;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_tachiyomi_decoder_NativeImageDecoder_nativeRecycle(JNIEnv*, jclass,
                                                         jlong decoderPtr) {

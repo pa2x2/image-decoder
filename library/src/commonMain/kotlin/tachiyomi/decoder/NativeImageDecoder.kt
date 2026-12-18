@@ -112,6 +112,16 @@ internal class NativeImageDecoder private constructor(
 
     fun findType(bytes: ByteArray): ImageType? = nativeFindType(bytes)
 
+    /**
+     * The part of [target], decoded pixels [width] by [height], inside the plain borders that cropping removes while
+     * opening: the whole of it when it has none. Null when its pixels can't be read.
+     */
+    fun findBorders(target: Any, width: Int, height: Int): ImageRegion? {
+      val bounds = IntArray(4)
+      if (!nativeFindBorders(target, width, height, bounds)) return null
+      return ImageRegion(bounds[0], bounds[1], bounds[2], bounds[3])
+    }
+
     @JvmStatic
     private external fun nativeNewInstance(
       stream: InputStream,
@@ -130,6 +140,9 @@ internal class NativeImageDecoder private constructor(
       height: Int,
       allocator: PixelAllocator<*>,
     ): Any?
+
+    @JvmStatic
+    private external fun nativeFindBorders(target: Any, width: Int, height: Int, bounds: IntArray): Boolean
 
     @JvmStatic
     private external fun nativeRecycle(nativePtr: Long)

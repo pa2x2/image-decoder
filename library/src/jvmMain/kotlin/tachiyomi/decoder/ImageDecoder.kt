@@ -54,5 +54,12 @@ class ImageDecoder private constructor(private val native: NativeImageDecoder) {
     fun findType(bytes: ByteArray): ImageType? {
       return NativeImageDecoder.findType(bytes)
     }
+
+    /**
+     * The part of [pixels] inside their plain borders, found as [newInstance] finds them with `cropBorders`, but in
+     * pixels already decoded: the whole of them when they have none. Null when the pixels can't be read.
+     */
+    fun findBorders(pixels: PixelTarget): ImageRegion? =
+      NativeImageDecoder.findBorders(pixels, pixels.width, pixels.height)
   }
 }

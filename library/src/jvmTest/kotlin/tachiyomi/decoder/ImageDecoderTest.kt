@@ -72,6 +72,28 @@ class ImageDecoderTest {
     decoder.recycle()
   }
 
+  @Test
+  fun `borders found in decoded pixels are those found while opening`() {
+    // Dark blocks inside a white margin of a different width on each side, decoded into rows with padding after them.
+    val image = BufferedImage(40, 30, BufferedImage.TYPE_INT_RGB)
+    for (y in 0 until 30) {
+      for (x in 0 until 40) {
+        val dark = (x in 5 until 20 && y in 3 until 12) || (x in 18 until 33 && y in 14 until 26)
+        image.setRGB(x, y, if (dark) 0x303030 else 0xffffff)
+      }
+    }
+    val bytes = png(image)
+    val opened = assertNotNull(ImageDecoder.newInstance(bytes.inputStream(), cropBorders = true))
+    val decoder = assertNotNull(ImageDecoder.newInstance(bytes.inputStream()))
+
+    decoder.decode(allocator = TestPixels.allocator)!!.use { pixels ->
+      assertEquals(opened.bounds, ImageDecoder.findBorders(pixels))
+    }
+    assertEquals(ImageRegion(5, 3, 33, 26), opened.bounds)
+    opened.recycle()
+    decoder.recycle()
+  }
+
   private fun png(image: BufferedImage): ByteArray =
     ByteArrayOutputStream().also { ImageIO.write(image, "png", it) }.toByteArray()
 
