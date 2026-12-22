@@ -1,0 +1,79 @@
+library/native/main/CMakeLists.txt
+  s_63299b9f242a48::t_8905331fc94d74 10,26
+library/native/main/color_transform.cpp
+  s_63299b9f242a48::t_2c6bfa040c57f5 1,3,5,8-22,24-40,42-47,49-79,82-85,94-114,118,120-123,126-137,139-153,155-168,170
+library/native/main/color_transform.h
+  s_63299b9f242a48::t_619bec117fe276 1-2,6-7,9-28,30-35,37-40,42-44,48-52,54-56,59
+library/native/main/decoder_base.h
+  s_63299b9f242a48::t_f9cb1087ea1607 9,12,19-20,26,28-31,33-37,41-54
+library/native/main/decoder_heif.cpp
+  s_63299b9f242a48::t_9fdfd0b6523f39 7,95,103-113,115-117,120-121,128,149-151
+library/native/main/decoder_heif.h
+  s_63299b9f242a48::t_786827a3acc440 19-20,24
+library/native/main/decoder_jpeg.cpp
+  s_63299b9f242a48::t_5b4898fc9231a8 76,81-95,98-108,112-113,117-120,143,151,154,156-157,163-164
+library/native/main/decoder_jpeg.h
+  s_63299b9f242a48::t_916972c2ded482 31-32,37
+library/native/main/decoder_jxl.cpp
+  s_63299b9f242a48::t_ce7307f7e185c7 6,11,15,77,80,95,128,133-141,143-150
+library/native/main/decoder_jxl.h
+  s_63299b9f242a48::t_35b7adf460f183 19-20,23-24,27-29,31
+library/native/main/decoder_png.cpp
+  s_63299b9f242a48::t_a1bee42676484e 77-79,130,135-147,149-151,154-155,160,163,166-168,170,185,193-195,198,200,203-205,208,213-214,218-220,230-231,237,256-261
+library/native/main/decoder_png.h
+  s_63299b9f242a48::t_196e5f7b136757 35-36,41
+library/native/main/decoder_webp.cpp
+  s_63299b9f242a48::t_f070d6882f7cb5 18-19,26,49-50,55-56,58-66,68,86-89,92-93,126-127,151-152,154-160
+library/native/main/decoder_webp.h
+  s_63299b9f242a48::t_5b17c4eeb839c9 17-18,22-25
+library/native/main/incremental/animated_webp_decoder.cpp
+  s_63299b9f242a48::t_e50aa7ec64e8e4 3,25-26,109-110,113,170,215
+library/native/main/incremental/apng_decoder.cpp
+  s_63299b9f242a48::t_f969544dc8a912 3,385-387,403-406
+library/native/main/incremental/gif_decoder.cpp
+  s_63299b9f242a48::t_850102e4b5af9f 3,144-145,231,381,458
+library/native/main/incremental/jpeg_decoder.cpp
+  s_63299b9f242a48::t_4a83854ced0d1a 4,21-22,216-218,223-226,237-240,243-247,321
+library/native/main/incremental/jxl_decoder.cpp
+  s_63299b9f242a48::t_e539d2f6a6becd 3,28-29,192-193,222,224-225,230-231,371
+library/native/main/incremental/png_decoder.cpp
+  s_63299b9f242a48::t_5a0e04facb9156 3,82-83,172,179,211-212,281
+library/native/main/incremental/webp_decoder.cpp
+  s_63299b9f242a48::t_332e661e5e00d4 3,33-34,160-163,248
+library/native/main/java_wrapper.cpp
+  s_63299b9f242a48::t_bc87db47abc13d 44,46-49,51,142-146
+library/native/main/rgba_region.cpp
+  s_63299b9f242a48::t_1682cb023acfa8 1-28
+library/native/main/rgba_region.h
+  s_63299b9f242a48::t_92b8e2274bf888 1-19
+library/native/test/CMakeLists.txt
+  s_63299b9f242a48::t_c9ef781a14a3d4 36,77,102,107
+library/native/test/color_transform_test.cpp
+  s_63299b9f242a48::t_c1d63ae0360d13 1-93
+library/native/test/sampled_decode_memory_test.cpp
+  s_63299b9f242a48::t_290a8d16b08309 31-34
+library/native/test/sampled_decode_test.cpp
+  s_63299b9f242a48::t_5ac8a70f76129c 36-38
+library/native/test/straight_alpha_decode_test.cpp
+  s_63299b9f242a48::t_88a55dbb134c1e 23-24
+library/native/test/test_main.cpp
+  s_63299b9f242a48::t_5d02a3e6cd7ff9 8,37-38,49-50
+library/native/test/webp_region_decode_test.cpp
+  s_63299b9f242a48::t_1a02c49defb848 38-39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c063e72845f4182848573a4116f062ba757c7f8f",
+  "prompts": {},
+  "sessions": {
+    "s_63299b9f242a48": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "669131aa-01a2-4555-b336-4f581eab2dcf",
+        "model": "unknown"
+      },
+      "human_author": "Kiryl Kvit <kiryl.kvit@gmail.com>"
+    }
+  }
+}
