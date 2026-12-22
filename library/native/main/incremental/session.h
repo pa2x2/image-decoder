@@ -27,6 +27,7 @@ private:
   void detectFormat(bool endOfInput);
   void startDecoder(ImageFormat format, bool endOfInput);
   void appendToDecoder(const uint8_t* bytes, size_t size, bool endOfInput);
+  void publishPending();
   void publishUpdate(IncrementalUpdate&& update);
   void publishUnsupported(int32_t format);
   void publishError(int32_t format);

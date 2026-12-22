@@ -73,78 +73,51 @@ ImageInfo JpegDecoder::parseInfo() {
       .imageWidth = jinfo.image_width,
       .imageHeight = jinfo.image_height,
       .isAnimated = false,
+      .hasAlpha = false,
       .bounds = bounds,
   };
 }
 
-cmsHPROFILE JpegDecoder::getColorProfile(jpeg_decompress_struct* jinfo) {
-  JOCTET* icc_data;
-  unsigned int icc_size;
-  if (!jpeg_read_icc_profile(jinfo, &icc_data, &icc_size)) {
-    return nullptr;
-  }
-  cmsHPROFILE src_profile = cmsOpenProfileFromMem(icc_data, icc_size);
-  free(icc_data);
+void JpegDecoder::configureColors(jpeg_decompress_struct* jinfo) {
+  // libjpeg can convert YCCK to CMYK.
+  const bool cmyk = jinfo->jpeg_color_space == JCS_CMYK ||
+                    jinfo->jpeg_color_space == JCS_YCCK;
+  const bool gray = jinfo->jpeg_color_space == JCS_GRAYSCALE;
 
-  cmsColorSpaceSignature profileSpace = cmsGetColorSpace(src_profile);
-
-  auto colorspace = jinfo->jpeg_color_space;
-
-  if ((colorspace == JCS_GRAYSCALE && profileSpace != cmsSigGrayData) ||
-      (colorspace == JCS_CMYK && profileSpace != cmsSigCmykData) ||
-      (colorspace == JCS_YCCK && profileSpace != cmsSigCmykData) ||
-      (colorspace == JCS_RGB && profileSpace != cmsSigRgbData) ||
-      (colorspace == JCS_YCbCr && profileSpace != cmsSigRgbData)) {
-    cmsCloseProfile(src_profile);
-    return nullptr;
+  cmsHPROFILE sourceProfile = nullptr;
+  JOCTET* profileBytes = nullptr;
+  unsigned int profileSize = 0;
+  if (jpeg_read_icc_profile(jinfo, &profileBytes, &profileSize)) {
+    sourceProfile = open_source_profile(profileBytes, profileSize,
+                                        cmyk   ? cmsSigCmykData
+                                        : gray ? cmsSigGrayData
+                                               : cmsSigRgbData);
+    free(profileBytes);
   }
 
-  return src_profile;
+  if (cmyk) {
+    if (sourceProfile == nullptr) {
+      sourceProfile = cmsOpenProfileFromMem(CMYK_USWebCoatedSWOP_icc,
+                                            CMYK_USWebCoatedSWOP_icc_len);
+    }
+    colors.configure(sourceProfile,
+                     jinfo->saw_Adobe_marker ? TYPE_CMYK_8_REV : TYPE_CMYK_8);
+  } else if (gray && sourceProfile != nullptr) {
+    colors.configure(sourceProfile, TYPE_GRAY_8);
+  } else {
+    colors.configure(sourceProfile, TYPE_RGBA_8);
+  }
 }
 
-void JpegDecoder::decode(uint8_t* outPixels, Rect outRect, Rect inRect,
-                         uint32_t sampleSize) {
+void JpegDecoder::decode(uint8_t* outPixels, size_t outStride, Rect outRect,
+                         Rect inRect, uint32_t sampleSize) {
   auto session = initDecodeSession();
   auto* jinfo = &session->jinfo;
 
-  if (jinfo->jpeg_color_space == JCS_CMYK ||
-      jinfo->jpeg_color_space == JCS_YCCK) {
-    // libjpeg can convert YCCK to CMYK
-    inType = TYPE_CMYK_8;
-  } else if (jinfo->jpeg_color_space == JCS_GRAYSCALE) {
-    inType = TYPE_GRAY_8;
-  } else {
-    inType = TYPE_RGBA_8;
-  }
-
-  cmsHPROFILE src_profile = getColorProfile(jinfo);
-  if (!src_profile) {
-    if (inType == TYPE_CMYK_8) {
-      src_profile = cmsOpenProfileFromMem(CMYK_USWebCoatedSWOP_icc,
-                                          CMYK_USWebCoatedSWOP_icc_len);
-    } else {
-      inType = TYPE_RGBA_8;
-      src_profile = cmsCreate_sRGBProfile();
-    }
-  }
-
-  if (inType == TYPE_CMYK_8 && jinfo->saw_Adobe_marker) {
-    inType = TYPE_CMYK_8_REV;
-  }
-
-  useTransform = true;
-
-  transform =
-      cmsCreateTransform(src_profile, inType, targetProfile, TYPE_RGBA_8,
-                         cmsGetHeaderRenderingIntent(src_profile),
-                         inType == TYPE_RGBA_8 ? cmsFLAGS_COPY_ALPHA : 0);
-
-  cmsCloseProfile(src_profile);
-
-  jinfo->out_color_space = inType == TYPE_GRAY_8       ? JCS_GRAYSCALE
-                           : inType == TYPE_CMYK_8     ? JCS_CMYK
-                           : inType == TYPE_CMYK_8_REV ? JCS_CMYK
-                                                       : JCS_EXT_RGBA;
+  configureColorsOnce([&] { configureColors(jinfo); });
+  jinfo->out_color_space = colors.inputType() == TYPE_RGBA_8   ? JCS_EXT_RGBA
+                           : colors.inputType() == TYPE_GRAY_8 ? JCS_GRAYSCALE
+                                                               : JCS_CMYK;
 
   // 8 is the maximum supported scale by libjpeg, so we'll use custom logic for
   // further samples.
@@ -167,36 +140,28 @@ void JpegDecoder::decode(uint8_t* outPixels, Rect outRect, Rect inRect,
   uint32_t inStride = decWidth * inComponents;
   uint32_t inStrideOffset = (decRect.x - decX) * inComponents;
 
-  // Allocate row and get pointers to the row and the row aligned for output
-  // image.
+  // The row as decoded, and its part inside the region.
   auto inRow = std::vector<uint8_t>(inStride);
   uint8_t* inRowPtr = inRow.data();
   uint8_t* inRowPtrAligned = inRowPtr + inStrideOffset;
 
-  // Save a pointer to the output image and calculate the output stride.
-  uint8_t* outPixelsPos = outPixels;
-  uint32_t outStride = outRect.width * inComponents;
-
   if (customSample == 0) {
-    // No custom sampler needed, just decode and copy to destination.
     for (uint32_t i = 0; i < outRect.height; i++) {
       jpeg_read_scanlines(jinfo, &inRowPtr, 1);
-
-      memcpy(outPixelsPos, inRowPtrAligned, outStride);
-
-      outPixelsPos += outStride;
+      colors.apply(inRowPtrAligned, outPixels + i * outStride, outRect.width);
     }
   } else {
-    // Only RGBA output carries alpha; the fourth CMYK component is black.
+    // JPEG has no alpha; the fourth CMYK component is black.
     BoxDownsampler downsampler(outRect.width, customSample, inComponents,
-                               jinfo->out_color_space == JCS_EXT_RGBA);
+                               false);
+    auto sampledRow = std::vector<uint8_t>(outRect.width * inComponents);
     for (uint32_t i = 0; i < outRect.height; i++) {
       for (uint32_t row = 0; row < customSample; ++row) {
         jpeg_read_scanlines(jinfo, &inRowPtr, 1);
         downsampler.addRow(inRowPtrAligned);
       }
-      downsampler.writeRow(outPixelsPos);
-      outPixelsPos += outStride;
+      downsampler.writeRow(sampledRow.data());
+      colors.apply(sampledRow.data(), outPixels + i * outStride, outRect.width);
     }
   }
 

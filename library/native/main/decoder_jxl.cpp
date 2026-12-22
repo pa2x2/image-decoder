@@ -3,22 +3,16 @@
 //
 
 #include "decoder_jxl.h"
-#include "downsampling/box_downsampler.h"
-#include <cstring>
+#include "rgba_region.h"
 #include <stdexcept>
 
 JpegxlDecoder::JpegxlDecoder(std::shared_ptr<Stream>&& stream, bool cropBorders,
                              cmsHPROFILE targetProfile)
-    : BaseDecoder(std::move(stream), cropBorders, targetProfile),
-      mSrcProfile(nullptr) {
+    : BaseDecoder(std::move(stream), cropBorders, targetProfile) {
   this->info = parseInfo();
 }
 
-void JpegxlDecoder::decode() {
-  if (!pixels.empty()) {
-    return;
-  }
-
+void JpegxlDecoder::decodeImage() {
   auto runner = JxlResizableParallelRunnerMake(nullptr);
 
   auto dec = JxlDecoderMake(nullptr);
@@ -73,20 +67,6 @@ void JpegxlDecoder::decode() {
         throw std::runtime_error("JxlDecoderSetImageOutBuffer failed");
       }
     } else if (status == JXL_DEC_COLOR_ENCODING) {
-      // libjxl built-in color management, not fully available
-      /*
-      JxlDecoderSetCms(dec.get(), *JxlGetDefaultCms());
-      cmsUInt32Number profileSize;
-      cmsSaveProfileToMem(targetProfile, NULL, &profileSize);
-      std::vector<uint8_t> profile(profileSize);
-      cmsSaveProfileToMem(targetProfile, profile.data(), &profileSize);
-
-      if (JXL_DEC_SUCCESS != JxlDecoderSetOutputColorProfile(dec.get(), NULL,
-                                                             profile.data(),
-                                                             profileSize)) {
-        throw std::runtime_error("JxlDecoderSetOutputColorProfile failed");
-      }*/
-
       size_t size = 0;
       if (JXL_DEC_SUCCESS !=
           JxlDecoderGetICCProfileSize(dec.get(), JXL_COLOR_PROFILE_TARGET_DATA,
@@ -94,20 +74,11 @@ void JpegxlDecoder::decode() {
         throw std::runtime_error("JxlDecoderGetICCProfileSize failed");
       }
 
-      std::vector<uint8_t> icc_profile(size);
+      iccProfile.resize(size);
       if (JXL_DEC_SUCCESS != JxlDecoderGetColorAsICCProfile(
                                  dec.get(), JXL_COLOR_PROFILE_TARGET_DATA,
-                                 icc_profile.data(), size)) {
+                                 iccProfile.data(), size)) {
         throw std::runtime_error("JxlDecoderGetColorAsICCProfile failed");
-      }
-
-      mSrcProfile = cmsOpenProfileFromMem(icc_profile.data(), size);
-      cmsColorSpaceSignature profileSpace = cmsGetColorSpace(mSrcProfile);
-
-      if (jxl_info.num_color_channels == 3 && profileSpace != cmsSigRgbData ||
-          jxl_info.num_color_channels == 1 && profileSpace != cmsSigGrayData) {
-        cmsCloseProfile(mSrcProfile);
-        mSrcProfile = nullptr;
       }
     } else if (status == JXL_DEC_FULL_IMAGE) {
       break;
@@ -121,7 +92,7 @@ void JpegxlDecoder::decode() {
 }
 
 ImageInfo JpegxlDecoder::parseInfo() {
-  decode();
+  decodeImage();
 
   Rect bounds;
   if (cropBorders) {
@@ -154,87 +125,27 @@ ImageInfo JpegxlDecoder::parseInfo() {
       .imageWidth = jxl_info.xsize,
       .imageHeight = jxl_info.ysize,
       .isAnimated = false, // (bool)jxl_info.have_animation,
+      .hasAlpha = jxl_info.alpha_bits > 0,
       .bounds = bounds,
   };
 }
 
-void JpegxlDecoder::decode(uint8_t* outPixels, Rect outRect, Rect inRect,
-                           uint32_t sampleSize) {
-  decode();
+void JpegxlDecoder::configureColors() {
+  const bool gray = jxl_info.num_color_channels == 1;
+  const cmsHPROFILE sourceProfile =
+      open_source_profile(iccProfile.data(), iccProfile.size(),
+                          gray ? cmsSigGrayData : cmsSigRgbData);
+  colors.configure(sourceProfile, gray && sourceProfile != nullptr
+                                      ? TYPE_GRAY_IN_RGBA_8
+                                      : TYPE_RGBA_8);
+}
 
-  // Save transformed pixel data.
-  if (!transformed) {
-    uint8_t* buf = pixels.data();
-
-    std::vector<uint8_t> gray;
-    if (jxl_info.num_color_channels == 3) {
-      inType = TYPE_RGBA_8;
-    } else if (mSrcProfile) {
-      uint32_t num_pixels = jxl_info.xsize * jxl_info.ysize;
-      if (jxl_info.alpha_bits > 0) {
-        gray.resize(num_pixels * 2);
-        for (int i = 0; i < num_pixels; i++) {
-          gray[i * 2] = buf[i * 4];
-          gray[i * 2 + 1] = buf[i * 4 + 3];
-        }
-        inType = TYPE_GRAYA_8;
-      } else {
-        gray.resize(num_pixels);
-        for (int i = 0; i < num_pixels; i++) {
-          gray[i] = buf[i * 4];
-        }
-        inType = TYPE_GRAY_8;
-      }
-      buf = gray.data();
-    }
-
-    if (!mSrcProfile) {
-      inType = TYPE_RGBA_8;
-      mSrcProfile = cmsCreate_sRGBProfile(); // assume sRGB, should never happen
-    }
-
-    transform =
-        cmsCreateTransform(mSrcProfile, inType, targetProfile, TYPE_RGBA_8,
-                           cmsGetHeaderRenderingIntent(mSrcProfile),
-                           inType != TYPE_GRAY_8 ? cmsFLAGS_COPY_ALPHA : 0);
-
-    cmsCloseProfile(mSrcProfile);
-
-    cmsDoTransform(transform, buf, pixels.data(),
-                   jxl_info.xsize * jxl_info.ysize);
-
-    cmsDeleteTransform(transform);
-    transform = nullptr;
-    transformed = true;
-  }
-
-  // Copied from decoder_heif.cpp
-  uint32_t inStride = info.imageWidth * 4;
-  uint32_t inStrideOffset = inRect.x * (inStride / info.imageWidth);
-  auto inPixelsPos = (uint8_t*)pixels.data() + inStride * inRect.y;
-
-  // Calculate output stride
-  uint32_t outStride = outRect.width * 4;
-  uint8_t* outPixelsPos = outPixels;
-
-  if (sampleSize == 1) {
-    for (uint32_t i = 0; i < outRect.height; i++) {
-      // Apply row conversion function to the following row
-      memcpy(outPixelsPos, inPixelsPos + inStrideOffset, outStride);
-
-      // Shift row to read and write
-      inPixelsPos += inStride;
-      outPixelsPos += outStride;
-    }
-  } else {
-    BoxDownsampler downsampler(outRect.width, sampleSize, 4, true);
-    for (uint32_t i = 0; i < outRect.height; ++i) {
-      for (uint32_t row = 0; row < sampleSize; ++row) {
-        downsampler.addRow(inPixelsPos + inStrideOffset);
-        inPixelsPos += inStride;
-      }
-      downsampler.writeRow(outPixelsPos);
-      outPixelsPos += outStride;
-    }
-  }
+void JpegxlDecoder::decode(uint8_t* outPixels, size_t outStride, Rect outRect,
+                           Rect inRect, uint32_t sampleSize) {
+  configureColorsOnce([&] { configureColors(); });
+  const size_t inStride = static_cast<size_t>(info.imageWidth) * 4;
+  write_rgba_region(pixels.data() + inStride * inRect.y +
+                        static_cast<size_t>(inRect.x) * 4,
+                    inStride, colors, info.hasAlpha, outPixels, outStride,
+                    outRect, sampleSize);
 }

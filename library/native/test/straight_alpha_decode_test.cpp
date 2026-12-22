@@ -20,7 +20,8 @@ void require_premultiplied_jxl_decodes_to_straight_alpha() {
   const Rect region = {
       .x = 0, .y = 0, .width = fixture.width, .height = fixture.height};
   std::vector<uint8_t> pixels(fixture.expectedRgba.size());
-  decoder.decode(pixels.data(), region, region, 1);
+  decoder.decode(pixels.data(), static_cast<size_t>(region.width) * 4, region,
+                 region, 1);
 
   // The stored colors were rounded after premultiplying, which dividing by the
   // smallest alpha of the fixture, 64, magnifies to at most 2 levels.

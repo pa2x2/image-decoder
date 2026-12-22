@@ -4,7 +4,6 @@
 
 #include "decoder_webp.h"
 #include <algorithm>
-#include <cstring>
 #include <stdexcept>
 #include <vector>
 
@@ -16,13 +15,15 @@ WebpDecoder::WebpDecoder(std::shared_ptr<Stream>&& stream, bool cropBorders,
 
 ImageInfo WebpDecoder::parseInfo() {
   WebPBitstreamFeatures features;
-  if (WebPGetFeatures(stream->bytes, 32, &features) != VP8_STATUS_OK) {
+  if (WebPGetFeatures(stream->bytes, stream->size, &features) !=
+      VP8_STATUS_OK) {
     throw std::runtime_error("Failed to parse webp");
   }
 
   uint32_t imageWidth = features.width;
   uint32_t imageHeight = features.height;
   bool isAnimated = features.has_animation;
+  lossless = features.format == 2;
 
   Rect bounds = {.x = 0, .y = 0, .width = imageWidth, .height = imageHeight};
   if (!isAnimated && cropBorders) {
@@ -45,44 +46,26 @@ ImageInfo WebpDecoder::parseInfo() {
       .imageWidth = imageWidth,
       .imageHeight = imageHeight,
       .isAnimated = isAnimated,
+      // The features describe the image, not the frames of an animation.
+      .hasAlpha = features.has_alpha || isAnimated,
       .bounds = bounds,
   };
 }
 
-cmsHPROFILE WebpDecoder::getColorProfile() {
+void WebpDecoder::configureColors() {
+  cmsHPROFILE sourceProfile = nullptr;
   WebPData data = {.bytes = stream->bytes, .size = stream->size};
-  WebPDemuxer* const demux = WebPDemux(&data);
-
-  if (!demux) {
-    return nullptr;
+  if (WebPDemuxer* const demux = WebPDemux(&data)) {
+    WebPChunkIterator chunk;
+    if ((WebPDemuxGetI(demux, WEBP_FF_FORMAT_FLAGS) & ICCP_FLAG) &&
+        WebPDemuxGetChunk(demux, "ICCP", 1, &chunk)) {
+      sourceProfile = open_source_profile(chunk.chunk.bytes, chunk.chunk.size,
+                                          cmsSigRgbData);
+      WebPDemuxReleaseChunkIterator(&chunk);
+    }
+    WebPDemuxDelete(demux);
   }
-
-  uint32_t flags = WebPDemuxGetI(demux, WEBP_FF_FORMAT_FLAGS);
-  WebPChunkIterator chunk_iter;
-  cmsHPROFILE src_profile = nullptr;
-
-  if ((flags & ICCP_FLAG) && WebPDemuxGetChunk(demux, "ICCP", 1, &chunk_iter)) {
-    src_profile =
-        cmsOpenProfileFromMem(chunk_iter.chunk.bytes, chunk_iter.chunk.size);
-
-    WebPDemuxReleaseChunkIterator(&chunk_iter);
-  }
-
-  WebPDemuxDelete(demux);
-
-  if (!src_profile) {
-    return nullptr;
-  }
-
-  cmsColorSpaceSignature profileSpace = cmsGetColorSpace(src_profile);
-
-  // WebP doesn't support gray-scale.
-  if (profileSpace != cmsSigRgbData) {
-    cmsCloseProfile(src_profile);
-    return nullptr;
-  }
-
-  return src_profile;
+  colors.configure(sourceProfile, TYPE_RGBA_8);
 }
 
 // libwebp crops a lossy image in its 4:2:0 YUV form: it starts a crop on an odd
@@ -100,31 +83,14 @@ static Rect widen_lossy_crop(const Rect& region, uint32_t imageWidth,
   return {.x = left, .y = top, .width = right - left, .height = bottom - top};
 }
 
-void WebpDecoder::decode(uint8_t* outPixels, Rect outRect, Rect inRect,
-                         uint32_t sampleSize) {
+void WebpDecoder::decode(uint8_t* outPixels, size_t outStride, Rect outRect,
+                         Rect inRect, uint32_t sampleSize) {
+  configureColorsOnce([&] { configureColors(); });
+
   WebPDecoderConfig config;
   WebPInitDecoderConfig(&config);
-
-  cmsHPROFILE src_profile = getColorProfile();
-  if (!src_profile) {
-    src_profile = cmsCreate_sRGBProfile();
-  }
-
-  useTransform = true;
-
-  inType = TYPE_RGBA_8;
-
-  transform = cmsCreateTransform(
-      src_profile, inType, targetProfile, TYPE_RGBA_8,
-      cmsGetHeaderRenderingIntent(src_profile), cmsFLAGS_COPY_ALPHA);
-
-  cmsCloseProfile(src_profile);
-
-  // Animated images, whose frames may mix lossy and lossless, count as lossy.
-  WebPBitstreamFeatures features;
-  const bool lossless = WebPGetFeatures(stream->bytes, stream->size,
-                                        &features) == VP8_STATUS_OK &&
-                        features.format == 2;
+  // Filters lossy rows on a second thread while this one parses the next.
+  config.options.use_threads = 1;
 
   const bool cropping =
       inRect.width != info.imageWidth || inRect.height != info.imageHeight;
@@ -147,7 +113,6 @@ void WebpDecoder::decode(uint8_t* outPixels, Rect outRect, Rect inRect,
   config.options.scaled_width = outRect.width;
   config.options.scaled_height = outRect.height;
 
-  const size_t outStride = static_cast<size_t>(outRect.width) * 4;
   const size_t cropStride = static_cast<size_t>(cropRect.width) * 4;
   std::vector<uint8_t> cropPixels;
   config.output.colorspace = MODE_RGBA;
@@ -158,7 +123,8 @@ void WebpDecoder::decode(uint8_t* outPixels, Rect outRect, Rect inRect,
     config.output.u.RGBA.stride = static_cast<int>(cropStride);
   } else {
     config.output.u.RGBA.rgba = outPixels;
-    config.output.u.RGBA.size = outStride * outRect.height;
+    config.output.u.RGBA.size = outStride * (outRect.height - 1) +
+                                static_cast<size_t>(outRect.width) * 4;
     config.output.u.RGBA.stride = static_cast<int>(outStride);
   }
   config.output.is_external_memory = 1;
@@ -182,13 +148,15 @@ void WebpDecoder::decode(uint8_t* outPixels, Rect outRect, Rect inRect,
     throw std::runtime_error("Failed to decode image");
   }
 
+  const uint8_t* decoded = outPixels;
+  size_t decodedStride = outStride;
   if (widened) {
-    const uint8_t* cropRow = cropPixels.data() +
-                             (inRect.y - cropRect.y) * cropStride +
-                             static_cast<size_t>(inRect.x - cropRect.x) * 4;
-    for (uint32_t row = 0; row < outRect.height; ++row) {
-      memcpy(outPixels + row * outStride, cropRow, outStride);
-      cropRow += cropStride;
-    }
+    decoded = cropPixels.data() + (inRect.y - cropRect.y) * cropStride +
+              static_cast<size_t>(inRect.x - cropRect.x) * 4;
+    decodedStride = cropStride;
+  }
+  for (uint32_t row = 0; row < outRect.height; ++row) {
+    colors.apply(decoded + row * decodedStride, outPixels + row * outStride,
+                 outRect.width);
   }
 }

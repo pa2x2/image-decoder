@@ -1,7 +1,7 @@
 #include "incremental/jpeg_decoder.h"
 
 #include "cmyk.h"
-#include "incremental/color_transform.h"
+#include "color_transform.h"
 #include "incremental/image_canvas.h"
 #include "jpeglib.h"
 
@@ -18,7 +18,8 @@ namespace {
 class IncrementalJpegDecoder final : public IncrementalFormatDecoder {
 public:
   explicit IncrementalJpegDecoder(const IncrementalDecodeOptionsNative& options)
-      : options(options), colorTransform(options) {
+      : options(options),
+        colorTransform(open_target_profile(options.displayProfile)) {
     decompressor.err = jpeg_std_error(&errorManager);
     errorManager.error_exit = [](j_common_ptr info) {
       char message[JMSG_LENGTH_MAX];
@@ -78,6 +79,13 @@ public:
     return IncrementalBackendResult::Accepted;
   }
 
+  void publishPending(const IncrementalUpdateSink& sink) override {
+    if (state == State::ProgressiveScans) {
+      renderArrivedScans();
+      publishSnapshot(sink);
+    }
+  }
+
 private:
   struct SuspendingSource {
     jpeg_source_mgr manager{};
@@ -114,9 +122,7 @@ private:
     ReadingHeader,
     Starting,
     BaselineRows,
-    ProgressiveReady,
-    ProgressiveRows,
-    ProgressiveFinishing,
+    ProgressiveScans,
     Finishing,
     Complete,
   };
@@ -135,7 +141,7 @@ private:
         if (!jpeg_start_decompress(&decompressor)) {
           return;
         }
-        state = progressive ? State::ProgressiveReady : State::BaselineRows;
+        state = progressive ? State::ProgressiveScans : State::BaselineRows;
         break;
       case State::BaselineRows:
         if (!readRows()) {
@@ -143,29 +149,15 @@ private:
         }
         state = State::Finishing;
         break;
-      case State::ProgressiveReady:
-        if (!startProgressivePass()) {
+      case State::ProgressiveScans:
+        if (!consumeScans()) {
           return;
         }
-        state = State::ProgressiveRows;
-        break;
-      case State::ProgressiveRows:
-        if (!readRows()) {
-          return;
-        }
-        state = State::ProgressiveFinishing;
-        break;
-      case State::ProgressiveFinishing:
+        renderScan(decompressor.input_scan_number);
         if (!jpeg_finish_output(&decompressor)) {
-          return;
+          throw std::runtime_error("Progressive JPEG has no last scan");
         }
-        lastOutputScan = decompressor.output_scan_number;
-        if (jpeg_input_complete(&decompressor) &&
-            lastOutputScan == decompressor.input_scan_number) {
-          state = State::Finishing;
-        } else {
-          state = State::ProgressiveReady;
-        }
+        state = State::Finishing;
         break;
       case State::Finishing:
         if (!jpeg_finish_decompress(&decompressor)) {
@@ -212,25 +204,18 @@ private:
   }
 
   void configureColorTransform() {
+    const bool cmyk = decompressor.jpeg_color_space == JCS_CMYK ||
+                      decompressor.jpeg_color_space == JCS_YCCK;
+    const bool grayscale = decompressor.jpeg_color_space == JCS_GRAYSCALE;
     JOCTET* profileBytes = nullptr;
     unsigned int profileSize = 0;
     cmsHPROFILE sourceProfile = nullptr;
     if (jpeg_read_icc_profile(&decompressor, &profileBytes, &profileSize)) {
-      sourceProfile = cmsOpenProfileFromMem(profileBytes, profileSize);
+      sourceProfile = open_source_profile(profileBytes, profileSize,
+                                          cmyk        ? cmsSigCmykData
+                                          : grayscale ? cmsSigGrayData
+                                                      : cmsSigRgbData);
       std::free(profileBytes);
-    }
-
-    const bool cmyk = decompressor.jpeg_color_space == JCS_CMYK ||
-                      decompressor.jpeg_color_space == JCS_YCCK;
-    const bool grayscale = decompressor.jpeg_color_space == JCS_GRAYSCALE;
-    if (sourceProfile != nullptr) {
-      const cmsColorSpaceSignature space = cmsGetColorSpace(sourceProfile);
-      if ((cmyk && space != cmsSigCmykData) ||
-          (grayscale && space != cmsSigGrayData) ||
-          (!cmyk && !grayscale && space != cmsSigRgbData)) {
-        cmsCloseProfile(sourceProfile);
-        sourceProfile = nullptr;
-      }
     }
 
     if (cmyk) {
@@ -238,43 +223,70 @@ private:
         sourceProfile = cmsOpenProfileFromMem(CMYK_USWebCoatedSWOP_icc,
                                               CMYK_USWebCoatedSWOP_icc_len);
       }
-      inputType = decompressor.saw_Adobe_marker ? TYPE_CMYK_8_REV : TYPE_CMYK_8;
       inputComponents = 4;
       decompressor.out_color_space = JCS_CMYK;
-      colorTransform.configure(sourceProfile, inputType, false, true);
-      return;
-    }
-
-    if (grayscale && sourceProfile != nullptr) {
-      inputType = TYPE_GRAY_8;
+      colorTransform.configure(sourceProfile, decompressor.saw_Adobe_marker
+                                                  ? TYPE_CMYK_8_REV
+                                                  : TYPE_CMYK_8);
+    } else if (grayscale && sourceProfile != nullptr) {
       inputComponents = 1;
       decompressor.out_color_space = JCS_GRAYSCALE;
-      colorTransform.configure(sourceProfile, inputType, false, true);
-      return;
+      colorTransform.configure(sourceProfile, TYPE_GRAY_8);
+    } else {
+      inputComponents = 4;
+      decompressor.out_color_space = JCS_EXT_RGBA;
+      colorTransform.configure(sourceProfile, TYPE_RGBA_8);
     }
-
-    if (sourceProfile == nullptr) {
-      sourceProfile = cmsCreate_sRGBProfile();
-    }
-    inputType = TYPE_RGBA_8;
-    inputComponents = 4;
-    decompressor.out_color_space = JCS_EXT_RGBA;
-    colorTransform.configure(sourceProfile, inputType, true, false);
   }
 
-  bool startProgressivePass() {
-    int consumeResult;
+  // Decodes the input so far into coefficients. Returns whether it was the last
+  // of the image.
+  bool consumeScans() {
+    int result;
     do {
-      consumeResult = jpeg_consume_input(&decompressor);
-    } while (consumeResult != JPEG_SUSPENDED &&
-             consumeResult != JPEG_REACHED_EOI);
+      result = jpeg_consume_input(&decompressor);
+    } while (result != JPEG_SUSPENDED && result != JPEG_REACHED_EOI);
+    return result == JPEG_REACHED_EOI;
+  }
 
-    if (decompressor.input_scan_number <= lastOutputScan &&
-        !jpeg_input_complete(&decompressor)) {
-      return false;
+  // Shows the first scan as its rows arrive, and from then on the whole image
+  // once for each scan that is complete, or fewer when several completed since
+  // the last call. Rendering a scan shows every coefficient there is, those of
+  // the one still arriving included.
+  void renderArrivedScans() {
+    const int arrivingScan = decompressor.input_scan_number;
+    if (arrivingScan > 1) {
+      if (arrivingScan - 1 > renderedScan) {
+        renderScan(arrivingScan - 1);
+      }
+      return;
     }
-    return jpeg_start_output(&decompressor, decompressor.input_scan_number) ==
-           TRUE;
+    if (!outputStarted) {
+      startOutput(arrivingScan);
+    }
+    if (readRows()) {
+      renderedScan = arrivingScan;
+    }
+  }
+
+  // Renders the whole image, of which `scan` has arrived completely.
+  void renderScan(int scan) {
+    if (outputStarted && !jpeg_finish_output(&decompressor)) {
+      throw std::runtime_error("Progressive JPEG output did not end");
+    }
+    startOutput(scan);
+    if (!readRows()) {
+      throw std::runtime_error("Progressive JPEG scan is incomplete");
+    }
+    renderedScan = scan;
+  }
+
+  void startOutput(int scan) {
+    if (!jpeg_start_output(&decompressor, scan)) {
+      throw std::runtime_error("Progressive JPEG output did not start");
+    }
+    outputStarted = true;
+    canvas->restartRows();
   }
 
   bool readRows() {
@@ -332,7 +344,7 @@ private:
   }
 
   IncrementalDecodeOptionsNative options;
-  IncrementalColorTransform colorTransform;
+  ColorTransform colorTransform;
   jpeg_decompress_struct decompressor{};
   jpeg_error_mgr errorManager{};
   SuspendingSource source{};
@@ -341,9 +353,10 @@ private:
   std::unique_ptr<IncrementalImageCanvas> canvas;
   std::vector<uint8_t> nativeRow;
   std::vector<uint8_t> rgbaRow;
-  cmsUInt32Number inputType = TYPE_RGBA_8;
   uint32_t inputComponents = 4;
-  int lastOutputScan = 0;
+  // The last scan the whole image was rendered from, counted from 1.
+  int renderedScan = 0;
+  bool outputStarted = false;
   bool progressive = false;
   bool complete = false;
 };

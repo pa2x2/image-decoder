@@ -98,6 +98,12 @@ public:
   virtual IncrementalBackendResult
   append(const uint8_t* bytes, size_t size, bool endOfInput,
          const IncrementalUpdateSink& sink) = 0;
+
+  // Publishes what the input appended so far allows but append() left undone,
+  // because each time costs a pass over the whole image. Called when the
+  // consumer asks for updates and none are waiting, so it never costs more than
+  // the consumer shows.
+  virtual void publishPending(const IncrementalUpdateSink&) {}
 };
 
 #endif // IMAGEDECODER_INCREMENTAL_FORMAT_DECODER_H

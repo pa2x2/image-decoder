@@ -1,7 +1,7 @@
 #include "incremental/png_decoder.h"
 
+#include "color_transform.h"
 #include "incremental/apng_decoder.h"
-#include "incremental/color_transform.h"
 #include "incremental/image_canvas.h"
 #include "log.h"
 #include "png.h"
@@ -79,7 +79,8 @@ class IncrementalStaticPngDecoder final : public IncrementalFormatDecoder {
 public:
   explicit IncrementalStaticPngDecoder(
       const IncrementalDecodeOptionsNative& options)
-      : options(options), colorTransform(options) {
+      : options(options),
+        colorTransform(open_target_profile(options.displayProfile)) {
     png = png_create_read_struct(
         PNG_LIBPNG_VER_STRING, nullptr,
         [](png_struct*, png_const_charp message) {
@@ -168,17 +169,14 @@ private:
       png_set_add_alpha(png, 0xFF, PNG_FILLER_AFTER);
     }
 
-    if (sourceProfile == nullptr) {
-      sourceProfile = cmsCreate_sRGBProfile();
-    }
-    if (grayscale && cmsGetColorSpace(sourceProfile) == cmsSigGrayData) {
+    if (grayscale && sourceProfile != nullptr) {
       inputType = TYPE_GRAYA_8;
       inputComponents = 2;
     } else {
       inputType = TYPE_RGBA_8;
       inputComponents = 4;
     }
-    colorTransform.configure(sourceProfile, inputType, true, false);
+    colorTransform.configure(sourceProfile, inputType);
 
     png_set_interlace_handling(png);
     png_read_update_info(png, parsedInfo);
@@ -208,19 +206,10 @@ private:
     int compressionType;
     png_get_iCCP(png, parsedInfo, &name, &compressionType, &profileBytes,
                  &profileSize);
-    cmsHPROFILE profile = cmsOpenProfileFromMem(profileBytes, profileSize);
-    if (profile == nullptr) {
-      return nullptr;
-    }
     const bool grayscale = colorType == PNG_COLOR_TYPE_GRAY ||
                            colorType == PNG_COLOR_TYPE_GRAY_ALPHA;
-    const cmsColorSpaceSignature space = cmsGetColorSpace(profile);
-    if ((grayscale && space != cmsSigGrayData) ||
-        (!grayscale && space != cmsSigRgbData)) {
-      cmsCloseProfile(profile);
-      return nullptr;
-    }
-    return profile;
+    return open_source_profile(profileBytes, profileSize,
+                               grayscale ? cmsSigGrayData : cmsSigRgbData);
   }
 
   void onRow(png_byte* row, png_uint_32 rowNumber, int pass) {
@@ -289,7 +278,7 @@ private:
   }
 
   IncrementalDecodeOptionsNative options;
-  IncrementalColorTransform colorTransform;
+  ColorTransform colorTransform;
   PngChunkScanner chunkScanner;
   png_struct* png = nullptr;
   png_info* info = nullptr;

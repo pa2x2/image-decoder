@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 // The output pixels one source pixel contributes to along an axis.
 struct AreaTap {
@@ -39,23 +40,38 @@ private:
 // pixel. Colors are averaged by coverage, so transparent pixels do not darken
 // their neighbours.
 struct AreaPixelSums {
-  uint64_t alpha = 0;
   uint64_t red = 0;
   uint64_t green = 0;
   uint64_t blue = 0;
+  uint64_t alpha = 0;
 };
 
-// Adds `rowWeight` times the horizontal footprint sums of a straight-alpha
-// RGBA source row to output columns [firstOutputX, firstOutputX + count).
-// `sourceRow` points at source column 0.
-void accumulate_area_row(const AreaAxis& xAxis, const uint8_t* sourceRow,
-                         uint64_t rowWeight, uint32_t firstOutputX,
-                         AreaPixelSums* sums, size_t count);
+// Sums rows of source pixels into the output columns [firstOutput, endOutput).
+class AreaRowSummer {
+public:
+  AreaRowSummer(const AreaAxis& xAxis, uint32_t firstOutput,
+                uint32_t endOutput);
 
-// Resolves sums collected over a footprint weighing `weight` into straight
-// RGBA.
-void resolve_area_pixel(const AreaPixelSums& sums, uint64_t weight,
-                        uint8_t* rgba);
+  // Replaces `sums`, one per output column, with the footprint sums of a
+  // straight-alpha RGBA source row. `sourceRow` points at source column 0.
+  void sumRow(const uint8_t* sourceRow, AreaPixelSums* sums) const;
+
+private:
+  uint32_t outputCount;
+  uint32_t firstSource;
+  // One per source pixel from `firstSource`, relative to `firstOutput` and
+  // without the weight that falls outside the columns.
+  std::vector<AreaTap> taps;
+};
+
+// Adds `rowWeight` times the sums of a source row to those of an output row.
+void add_area_row(const std::vector<AreaPixelSums>& sourceRow,
+                  uint64_t rowWeight, std::vector<AreaPixelSums>& outputRow);
+
+// Resolves the sums of an output row, collected over footprints that each weigh
+// `weight`, into straight RGBA.
+void resolve_area_row(const std::vector<AreaPixelSums>& sums, uint64_t weight,
+                      uint8_t* rgba);
 
 struct AreaOutputRect {
   uint32_t left;

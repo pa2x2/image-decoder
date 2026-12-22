@@ -15,17 +15,6 @@ uint32_t firstPassColumnFrom(uint32_t x, int pass) {
   return x <= start ? 0 : (x - start + (1u << shift) - 1) >> shift;
 }
 
-std::variant<BoxBlockSums<uint32_t>, BoxBlockSums<uint64_t>>
-makeBlocks(size_t blockCount, uint32_t sampleSize, uint32_t components,
-           bool lastComponentIsAlpha) {
-  if (BoxBlockSums<uint32_t>::holdsBlocksOf(sampleSize, lastComponentIsAlpha)) {
-    return BoxBlockSums<uint32_t>(blockCount, sampleSize, components,
-                                  lastComponentIsAlpha);
-  }
-  return BoxBlockSums<uint64_t>(blockCount, sampleSize, components,
-                                lastComponentIsAlpha);
-}
-
 } // namespace
 
 Adam7BoxDownsampler::Adam7BoxDownsampler(Rect inRect, Rect outRect,
@@ -36,8 +25,9 @@ Adam7BoxDownsampler::Adam7BoxDownsampler(Rect inRect, Rect outRect,
       regionX(inRect.x), outputWidth(outRect.width),
       outputHeight(outRect.height), sampleSize(sampleSize),
       components(components),
-      blocks(makeBlocks(static_cast<size_t>(outRect.width) * outRect.height,
-                        sampleSize, components, lastComponentIsAlpha)) {
+      blocks(make_box_block_sums(
+          static_cast<size_t>(outRect.width) * outRect.height, sampleSize,
+          components, lastComponentIsAlpha)) {
   const uint32_t regionEndX = inRect.x + outRect.width * sampleSize;
   for (int pass = 0; pass < kPasses; ++pass) {
     firstColumns[pass] = firstPassColumnFrom(regionX, pass);

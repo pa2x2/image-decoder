@@ -30,8 +30,9 @@ public:
   void updatePixel(uint32_t outputX, uint32_t outputY, const uint8_t* rgba,
                    bool overwrite);
   // Area-averages a complete source row into the output. Each pass must
-  // deliver every row once, top to bottom.
+  // deliver every row once, top to bottom, or be cut short by restartRows.
   void updateSourceRow(uint32_t sourceY, const uint8_t* rgbaSourceRow);
+  void restartRows();
   std::unique_ptr<IncrementalPixelSnapshot> takeSnapshot();
   std::unique_ptr<IncrementalPixelSnapshot> takeFullSnapshot();
 

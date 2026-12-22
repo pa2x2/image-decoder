@@ -56,53 +56,106 @@ uint32_t AreaAxis::endOutputCovering(uint32_t sourceEnd) const {
 
 namespace {
 
-void add_weighted(AreaPixelSums& sums, const uint8_t* rgba, uint64_t weight) {
-  const uint64_t weightedAlpha = weight * rgba[3];
-  sums.alpha += weightedAlpha;
+// Divides many sums by the same divisor, rounding to nearest. Dividing 64-bit
+// integers would take most of the time a resampled row does.
+class RoundedDivision {
+public:
+  uint8_t operator()(uint64_t numerator, uint64_t newDivisor) {
+    if (newDivisor != divisor) {
+      divisor = newDivisor;
+      inverse = 1.0 / static_cast<double>(newDivisor);
+    }
+    const uint64_t rounded = numerator + divisor / 2;
+    if (divisor > kLargestExactDivisor) {
+      return static_cast<uint8_t>(rounded / divisor);
+    }
+    // Quotients lie 1 / divisor apart. Raising them by a quarter of that is
+    // more than the product's rounding error and never reaches the next one.
+    return static_cast<uint8_t>((static_cast<double>(rounded) + 0.25) *
+                                inverse);
+  }
+
+private:
+  // Up to here a quarter of 1 / divisor exceeds the error of a quotient of at
+  // most 255, and the numerators are exact as doubles.
+  static constexpr uint64_t kLargestExactDivisor = uint64_t{1} << 40;
+
+  uint64_t divisor = 0;
+  double inverse = 0;
+};
+
+void add_pixel(AreaPixelSums& sums, const uint8_t* rgba, uint32_t weight) {
+  // Weights are at most kMaximumIncrementalOutputDimension, so these fit.
+  const uint32_t weightedAlpha = weight * rgba[3];
   sums.red += weightedAlpha * rgba[0];
   sums.green += weightedAlpha * rgba[1];
   sums.blue += weightedAlpha * rgba[2];
-}
-
-uint8_t rounded_quotient(uint64_t numerator, uint64_t denominator) {
-  return static_cast<uint8_t>((numerator + denominator / 2) / denominator);
+  sums.alpha += weightedAlpha;
 }
 
 } // namespace
 
-void accumulate_area_row(const AreaAxis& xAxis, const uint8_t* sourceRow,
-                         uint64_t rowWeight, uint32_t firstOutputX,
-                         AreaPixelSums* sums, size_t count) {
-  if (count == 0) {
+AreaRowSummer::AreaRowSummer(const AreaAxis& xAxis, uint32_t firstOutput,
+                             uint32_t endOutput)
+    : outputCount(endOutput - firstOutput),
+      firstSource(xAxis.firstSourceOf(firstOutput)) {
+  if (outputCount == 0) {
     return;
   }
-  const uint32_t endOutputX = firstOutputX + static_cast<uint32_t>(count);
-  const uint32_t endSourceX = xAxis.endSourceOf(endOutputX - 1);
-  for (uint32_t sourceX = xAxis.firstSourceOf(firstOutputX);
-       sourceX < endSourceX; ++sourceX) {
-    const uint8_t* pixel = sourceRow + static_cast<size_t>(sourceX) * 4;
-    const AreaTap tap = xAxis.tapOf(sourceX);
-    if (tap.output >= firstOutputX) {
-      add_weighted(sums[tap.output - firstOutputX], pixel,
-                   rowWeight * tap.firstWeight);
+  const uint32_t endSource = xAxis.endSourceOf(endOutput - 1);
+  taps.reserve(endSource - firstSource);
+  for (uint32_t source = firstSource; source < endSource; ++source) {
+    AreaTap tap = xAxis.tapOf(source);
+    if (tap.output < firstOutput) {
+      tap = {.output = firstOutput,
+             .firstWeight = tap.secondWeight,
+             .secondWeight = 0};
+    } else if (tap.output + 1 == endOutput) {
+      tap.secondWeight = 0;
     }
-    if (tap.secondWeight != 0 && tap.output + 1 < endOutputX) {
-      add_weighted(sums[tap.output + 1 - firstOutputX], pixel,
-                   rowWeight * tap.secondWeight);
-    }
+    tap.output -= firstOutput;
+    taps.push_back(tap);
   }
 }
 
-void resolve_area_pixel(const AreaPixelSums& sums, uint64_t weight,
-                        uint8_t* rgba) {
-  if (sums.alpha == 0) {
-    std::fill(rgba, rgba + 4, 0);
-    return;
+void AreaRowSummer::sumRow(const uint8_t* sourceRow,
+                           AreaPixelSums* sums) const {
+  std::fill_n(sums, outputCount, AreaPixelSums{});
+  const uint8_t* pixel = sourceRow + static_cast<size_t>(firstSource) * 4;
+  for (const AreaTap& tap : taps) {
+    add_pixel(sums[tap.output], pixel, tap.firstWeight);
+    if (tap.secondWeight != 0) {
+      add_pixel(sums[tap.output + 1], pixel, tap.secondWeight);
+    }
+    pixel += 4;
   }
-  rgba[0] = rounded_quotient(sums.red, sums.alpha);
-  rgba[1] = rounded_quotient(sums.green, sums.alpha);
-  rgba[2] = rounded_quotient(sums.blue, sums.alpha);
-  rgba[3] = rounded_quotient(sums.alpha, weight);
+}
+
+void add_area_row(const std::vector<AreaPixelSums>& sourceRow,
+                  uint64_t rowWeight, std::vector<AreaPixelSums>& outputRow) {
+  for (size_t x = 0; x < outputRow.size(); ++x) {
+    outputRow[x].red += sourceRow[x].red * rowWeight;
+    outputRow[x].green += sourceRow[x].green * rowWeight;
+    outputRow[x].blue += sourceRow[x].blue * rowWeight;
+    outputRow[x].alpha += sourceRow[x].alpha * rowWeight;
+  }
+}
+
+void resolve_area_row(const std::vector<AreaPixelSums>& sums, uint64_t weight,
+                      uint8_t* rgba) {
+  RoundedDivision byAlpha;
+  RoundedDivision byWeight;
+  for (const AreaPixelSums& pixel : sums) {
+    if (pixel.alpha == 0) {
+      std::fill_n(rgba, 4, 0);
+    } else {
+      rgba[0] = byAlpha(pixel.red, pixel.alpha);
+      rgba[1] = byAlpha(pixel.green, pixel.alpha);
+      rgba[2] = byAlpha(pixel.blue, pixel.alpha);
+      rgba[3] = byWeight(pixel.alpha, weight);
+    }
+    rgba += 4;
+  }
 }
 
 AreaOutputRect area_output_rect(const AreaAxis& xAxis, const AreaAxis& yAxis,
@@ -121,22 +174,22 @@ void resample_area_rect(const uint8_t* source, const AreaAxis& xAxis,
   const size_t outputStride = static_cast<size_t>(xAxis.outputSize()) * 4;
   const uint64_t footprintWeight =
       static_cast<uint64_t>(xAxis.sourceSize()) * yAxis.sourceSize();
-  std::vector<AreaPixelSums> sums(rect.right - rect.left);
+  const AreaRowSummer summer(xAxis, rect.left, rect.right);
+  std::vector<AreaPixelSums> sourceRowSums(rect.right - rect.left);
+  std::vector<AreaPixelSums> sums(sourceRowSums.size());
   for (uint32_t outputY = rect.top; outputY < rect.bottom; ++outputY) {
     std::fill(sums.begin(), sums.end(), AreaPixelSums{});
     const uint32_t endSourceY = yAxis.endSourceOf(outputY);
     for (uint32_t sourceY = yAxis.firstSourceOf(outputY); sourceY < endSourceY;
          ++sourceY) {
       const AreaTap tap = yAxis.tapOf(sourceY);
-      const uint32_t rowWeight =
-          tap.output == outputY ? tap.firstWeight : tap.secondWeight;
-      accumulate_area_row(xAxis, source + sourceY * sourceStride, rowWeight,
-                          rect.left, sums.data(), sums.size());
+      summer.sumRow(source + sourceY * sourceStride, sourceRowSums.data());
+      add_area_row(sourceRowSums,
+                   tap.output == outputY ? tap.firstWeight : tap.secondWeight,
+                   sums);
     }
-    uint8_t* outputRow = output + outputY * outputStride;
-    for (uint32_t outputX = rect.left; outputX < rect.right; ++outputX) {
-      resolve_area_pixel(sums[outputX - rect.left], footprintWeight,
-                         outputRow + static_cast<size_t>(outputX) * 4);
-    }
+    resolve_area_row(sums, footprintWeight,
+                     output + outputY * outputStride +
+                         static_cast<size_t>(rect.left) * 4);
   }
 }

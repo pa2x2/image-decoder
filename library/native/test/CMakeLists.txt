@@ -33,7 +33,7 @@ add_executable(incremental_decoder_host_tests
   incremental/test_main.cpp
   incremental/webp_decoder_test.cpp
   ${PRODUCTION_ROOT}/image_format.cpp
-  ${PRODUCTION_ROOT}/incremental/color_transform.cpp
+  ${PRODUCTION_ROOT}/color_transform.cpp
   ${PRODUCTION_ROOT}/incremental/animated_webp_decoder.cpp
   ${PRODUCTION_ROOT}/incremental/animation_canvas.cpp
   ${PRODUCTION_ROOT}/incremental/area_resampling.cpp
@@ -74,6 +74,7 @@ find_package(JNI REQUIRED)
 
 add_executable(decoder_host_tests
   alpha_premultiplication_test.cpp
+  color_transform_test.cpp
   downsampling/box_block_sums_test.cpp
   downsampling/box_downsampler_test.cpp
   png_border_detection_test.cpp
@@ -98,10 +99,12 @@ add_executable(decoder_host_tests
 # build's warning settings, not this suite's stricter ones.
 add_library(regular_decoders OBJECT
   ${PRODUCTION_ROOT}/borders.cpp
+  ${PRODUCTION_ROOT}/color_transform.cpp
   ${PRODUCTION_ROOT}/decoder_jpeg.cpp
   ${PRODUCTION_ROOT}/decoder_jxl.cpp
   ${PRODUCTION_ROOT}/decoder_png.cpp
   ${PRODUCTION_ROOT}/decoder_webp.cpp
+  ${PRODUCTION_ROOT}/rgba_region.cpp
 )
 target_compile_features(regular_decoders PRIVATE cxx_std_20)
 target_include_directories(regular_decoders PRIVATE

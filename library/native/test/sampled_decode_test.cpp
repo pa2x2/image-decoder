@@ -33,7 +33,9 @@ std::vector<uint8_t> decode_region(const DecoderFactory& factory,
   const Rect outRect = inRect.downsample(sampleSize);
   std::vector<uint8_t> pixels(static_cast<size_t>(outRect.width) *
                               outRect.height * kComponents);
-  decoder->decode(pixels.data(), outRect, inRect, sampleSize);
+  decoder->decode(pixels.data(),
+                  static_cast<size_t>(outRect.width) * kComponents, outRect,
+                  inRect, sampleSize);
   return pixels;
 }
 

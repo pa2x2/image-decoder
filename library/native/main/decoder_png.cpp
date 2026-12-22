@@ -74,6 +74,9 @@ ImageInfo PngDecoder::parseInfo() {
 
   uint32_t imageWidth = png_get_image_width(png, pinfo);
   uint32_t imageHeight = png_get_image_height(png, pinfo);
+  const bool hasAlpha =
+      (png_get_color_type(png, pinfo) & PNG_COLOR_MASK_ALPHA) != 0 ||
+      png_get_valid(png, pinfo, PNG_INFO_tRNS) != 0;
 
   Rect bounds = {.x = 0, .y = 0, .width = imageWidth, .height = imageHeight};
   if (cropBorders) {
@@ -124,82 +127,49 @@ ImageInfo PngDecoder::parseInfo() {
       .imageWidth = imageWidth,
       .imageHeight = imageHeight,
       .isAnimated = false,
+      .hasAlpha = hasAlpha,
       .bounds = bounds,
   };
 }
 
-cmsHPROFILE PngDecoder::getColorProfile(png_struct* png, png_info* pinfo,
-                                        uint8_t colorType) {
-  if (!png_get_valid(png, pinfo, PNG_INFO_iCCP)) {
-    return nullptr;
+void PngDecoder::configureColors(png_struct* png, png_info* pinfo) {
+  const bool gray =
+      (png_get_color_type(png, pinfo) & PNG_COLOR_MASK_COLOR) == 0;
+  cmsHPROFILE sourceProfile = nullptr;
+  if (png_get_valid(png, pinfo, PNG_INFO_iCCP)) {
+    png_charp name;
+    png_bytep profileBytes;
+    png_uint_32 profileSize;
+    int compressionType;
+    png_get_iCCP(png, pinfo, &name, &compressionType, &profileBytes,
+                 &profileSize);
+    sourceProfile = open_source_profile(profileBytes, profileSize,
+                                        gray ? cmsSigGrayData : cmsSigRgbData);
   }
-
-  png_charp name;
-  png_bytep icc_data;
-  png_uint_32 icc_size;
-  int comp_type;
-  png_get_iCCP(png, pinfo, &name, &comp_type, &icc_data, &icc_size);
-
-  cmsHPROFILE src_profile = cmsOpenProfileFromMem(icc_data, icc_size);
-  cmsColorSpaceSignature profileSpace = cmsGetColorSpace(src_profile);
-
-  bool rgb = colorType & PNG_COLOR_MASK_COLOR;
-
-  if (rgb && profileSpace != cmsSigRgbData ||
-      !rgb && profileSpace != cmsSigGrayData) {
-    cmsCloseProfile(src_profile);
-    return nullptr;
-  }
-
-  return src_profile;
+  colors.configure(sourceProfile, gray && sourceProfile != nullptr
+                                      ? TYPE_GRAYA_8
+                                      : TYPE_RGBA_8);
 }
 
-void PngDecoder::decode(uint8_t* outPixels, Rect outRect, Rect inRect,
-                        uint32_t sampleSize) {
+void PngDecoder::decode(uint8_t* outPixels, size_t outStride, Rect outRect,
+                        Rect inRect, uint32_t sampleSize) {
   auto session = initDecodeSession();
   auto png = session->png;
   auto pinfo = session->pinfo;
 
-  uint8_t colorType = png_get_color_type(png, pinfo);
-  uint8_t bitDepth = png_get_bit_depth(png, pinfo);
+  configureColorsOnce([&] { configureColors(png, pinfo); });
 
   png_set_expand(png);
-
-  if (bitDepth == 16) {
+  if (png_get_bit_depth(png, pinfo) == 16) {
     png_set_scale_16(png);
   }
-
-  cmsHPROFILE src_profile = getColorProfile(png, pinfo, colorType);
-  if (!src_profile) {
-    src_profile = cmsCreate_sRGBProfile();
-    inType = TYPE_RGBA_8;
-
-    if (colorType == PNG_COLOR_TYPE_GRAY ||
-        colorType == PNG_COLOR_TYPE_GRAY_ALPHA) {
-      png_set_gray_to_rgb(png);
-    }
-  } else {
-    if (colorType == PNG_COLOR_TYPE_GRAY_ALPHA ||
-        colorType == PNG_COLOR_TYPE_GRAY) {
-      inType = TYPE_GRAYA_8;
-    } else {
-      inType = TYPE_RGBA_8;
-    }
+  if (colors.inputType() == TYPE_RGBA_8) {
+    // Leaves images that aren't gray as they are.
+    png_set_gray_to_rgb(png);
   }
-
-  if (!(colorType & PNG_COLOR_MASK_ALPHA)) {
+  if (!info.hasAlpha) {
     png_set_add_alpha(png, 0xff, PNG_FILLER_AFTER);
   }
-
-  cmsColorSpaceSignature profileSpace = cmsGetColorSpace(src_profile);
-
-  useTransform = true;
-
-  transform = cmsCreateTransform(
-      src_profile, inType, targetProfile, TYPE_RGBA_8,
-      cmsGetHeaderRenderingIntent(src_profile), cmsFLAGS_COPY_ALPHA);
-
-  cmsCloseProfile(src_profile);
 
   const bool interlaced =
       png_get_interlace_type(png, pinfo) != PNG_INTERLACE_NONE;
@@ -212,49 +182,42 @@ void PngDecoder::decode(uint8_t* outPixels, Rect outRect, Rect inRect,
   uint32_t inComponents = png_get_channels(png, pinfo);
   size_t inStride = static_cast<size_t>(info.imageWidth) * inComponents;
   size_t inStrideOffset = static_cast<size_t>(inRect.x) * inComponents;
-
-  uint8_t* outPixelsPos = outPixels;
-  size_t outStride = static_cast<size_t>(outRect.width) * inComponents;
+  size_t sampledStride = static_cast<size_t>(outRect.width) * inComponents;
 
   if (sampleSize == 1) {
-    uint32_t inRemainY = info.imageHeight - inRect.height - inRect.y;
-
     if (passes == 1) {
       auto inRow = std::vector<uint8_t>(inStride);
-      auto* inRowPtr = inRow.data();
-      uint8_t* rowToWrite = inRowPtr + inStrideOffset;
 
       png_skip_rows(png, inRect.y);
       for (uint32_t i = 0; i < inRect.height; ++i) {
-        png_read_row(png, inRowPtr, nullptr);
-        memcpy(outPixelsPos, rowToWrite, outStride);
-        outPixelsPos += outStride;
+        png_read_row(png, inRow.data(), nullptr);
+        colors.apply(inRow.data() + inStrideOffset, outPixels + i * outStride,
+                     outRect.width);
       }
-      png_skip_rows(png, inRemainY);
     } else {
-      // decode the image in full
+      // Each pass refines the same rows, so they are held until the last one.
       auto inPixels = std::vector<uint8_t>(inStride * inRect.height);
-      auto* inPixelsPos = inPixels.data();
+      const uint32_t rowsBelow = info.imageHeight - inRect.height - inRect.y;
 
       for (int32_t pass = 0; pass < passes; ++pass) {
+        if (pass > 0) {
+          png_skip_rows(png, rowsBelow);
+        }
         png_skip_rows(png, inRect.y);
         for (uint32_t i = 0; i < inRect.height; ++i) {
-          png_read_row(png, inPixelsPos, nullptr);
-          inPixelsPos += inStride;
+          png_read_row(png, inPixels.data() + i * inStride, nullptr);
         }
-        png_skip_rows(png, inRemainY);
-        inPixelsPos = inPixels.data();
       }
 
       for (uint32_t i = 0; i < inRect.height; ++i) {
-        memcpy(outPixelsPos, inPixelsPos + inStrideOffset, outStride);
-        inPixelsPos += inStride;
-        outPixelsPos += outStride;
+        colors.apply(inPixels.data() + i * inStride + inStrideOffset,
+                     outPixels + i * outStride, outRect.width);
       }
     }
   } else if (!interlaced) {
-    // Alpha is always present: missing alpha is filled in above.
-    BoxDownsampler downsampler(outRect.width, sampleSize, inComponents, true);
+    BoxDownsampler downsampler(outRect.width, sampleSize, inComponents,
+                               info.hasAlpha);
+    auto sampledRow = std::vector<uint8_t>(sampledStride);
     auto inRow = std::vector<uint8_t>(inStride);
     uint8_t* inRowPtr = inRow.data();
 
@@ -264,14 +227,14 @@ void PngDecoder::decode(uint8_t* outPixels, Rect outRect, Rect inRect,
         png_read_row(png, inRowPtr, nullptr);
         downsampler.addRow(inRowPtr + inStrideOffset);
       }
-      downsampler.writeRow(outPixelsPos);
-      outPixelsPos += outStride;
+      downsampler.writeRow(sampledRow.data());
+      colors.apply(sampledRow.data(), outPixels + i * outStride, outRect.width);
     }
   } else {
     // Each pixel belongs to exactly one Adam7 pass, and the passes each span
     // the whole image, so blocks complete only with the last pass.
     Adam7BoxDownsampler downsampler(inRect, outRect, sampleSize, inComponents,
-                                    true);
+                                    info.hasAlpha);
     // libpng copies a full image row even for the narrower pass rows.
     auto passRow = std::vector<uint8_t>(png_get_rowbytes(png, pinfo));
 
@@ -290,6 +253,11 @@ void PngDecoder::decode(uint8_t* outPixels, Rect outRect, Rect inRect,
         }
       }
     }
-    downsampler.write(outPixels);
+    auto sampledPixels = std::vector<uint8_t>(sampledStride * outRect.height);
+    downsampler.write(sampledPixels.data());
+    for (uint32_t i = 0; i < outRect.height; ++i) {
+      colors.apply(sampledPixels.data() + i * sampledStride,
+                   outPixels + i * outStride, outRect.width);
+    }
   }
 }

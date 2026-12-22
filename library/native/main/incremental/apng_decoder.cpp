@@ -1,7 +1,7 @@
 #include "incremental/apng_decoder.h"
 
+#include "color_transform.h"
 #include "incremental/animation_canvas.h"
-#include "incremental/color_transform.h"
 #include "png.h"
 #include "zlib.h"
 
@@ -382,15 +382,9 @@ private:
         int compressionType;
         png_get_iCCP(png, info, &name, &compressionType, &profileBytes,
                      &profileSize);
-        sourceProfile = cmsOpenProfileFromMem(profileBytes, profileSize);
-        if (sourceProfile != nullptr) {
-          const auto colorSpace = cmsGetColorSpace(sourceProfile);
-          if ((grayscale && colorSpace != cmsSigGrayData) ||
-              (!grayscale && colorSpace != cmsSigRgbData)) {
-            cmsCloseProfile(sourceProfile);
-            sourceProfile = nullptr;
-          }
-        }
+        sourceProfile =
+            open_source_profile(profileBytes, profileSize,
+                                grayscale ? cmsSigGrayData : cmsSigRgbData);
       }
 
       png_set_expand(png);
@@ -405,15 +399,11 @@ private:
       if (!alpha) {
         png_set_add_alpha(png, 0xFF, PNG_FILLER_AFTER);
       }
-      if (sourceProfile == nullptr) {
-        sourceProfile = cmsCreate_sRGBProfile();
-      }
       const cmsUInt32Number inputType =
-          grayscale && cmsGetColorSpace(sourceProfile) == cmsSigGrayData
-              ? TYPE_GRAYA_8
-              : TYPE_RGBA_8;
-      IncrementalColorTransform colorTransform(options);
-      colorTransform.configure(sourceProfile, inputType, true, false);
+          grayscale && sourceProfile != nullptr ? TYPE_GRAYA_8 : TYPE_RGBA_8;
+      ColorTransform colorTransform(
+          open_target_profile(options.displayProfile));
+      colorTransform.configure(sourceProfile, inputType);
 
       png_set_interlace_handling(png);
       png_read_update_info(png, info);

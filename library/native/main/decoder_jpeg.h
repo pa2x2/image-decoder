@@ -28,13 +28,13 @@ public:
   JpegDecoder(std::shared_ptr<Stream>&& stream, bool cropBorders,
               cmsHPROFILE targetProfile);
 
-  void decode(uint8_t* outPixels, Rect outRect, Rect srcRegion,
-              uint32_t sampleSize);
+  void decode(uint8_t* outPixels, size_t outStride, Rect outRect, Rect inRect,
+              uint32_t sampleSize) override;
 
 private:
   ImageInfo parseInfo();
   std::unique_ptr<JpegDecodeSession> initDecodeSession();
-  cmsHPROFILE getColorProfile(jpeg_decompress_struct* jinfo);
+  void configureColors(jpeg_decompress_struct* jinfo);
 };
 
 #endif // IMAGEDECODER_DECODER_JPEG_H

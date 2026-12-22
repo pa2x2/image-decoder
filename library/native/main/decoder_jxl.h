@@ -16,17 +16,20 @@ public:
   JpegxlDecoder(std::shared_ptr<Stream>&& stream, bool cropBorders,
                 cmsHPROFILE targetProfile);
 
-  void decode(uint8_t* outPixels, Rect outRect, Rect inRect,
-              uint32_t sampleSize);
+  void decode(uint8_t* outPixels, size_t outStride, Rect outRect, Rect inRect,
+              uint32_t sampleSize) override;
 
 private:
-  void decode();
+  // Decodes the whole image, as libjxl has no regions.
+  void decodeImage();
 
   ImageInfo parseInfo();
+  void configureColors();
+
+  // Straight RGBA in the image's own profile, whatever its color channels.
   std::vector<uint8_t> pixels;
+  std::vector<uint8_t> iccProfile;
   JxlBasicInfo jxl_info;
-  cmsHPROFILE mSrcProfile = nullptr;
-  bool transformed = false;
 };
 
 #endif // IMAGEDECODER_DECODER_JXL_H

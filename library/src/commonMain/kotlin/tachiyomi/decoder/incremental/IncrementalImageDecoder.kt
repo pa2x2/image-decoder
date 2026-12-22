@@ -115,7 +115,10 @@ class IncrementalImageDecoder<out P : Any> private constructor(
     append(EMPTY_INPUT, endOfInput = true)
   }
 
-  /** Returns the next decoder update, or null when no update is pending. */
+  /**
+   * Returns the next decoder update, or null when no update is pending. A progressive JPEG only renders the scans that
+   * arrived when it is asked for them here, so this can take as long as decoding the image.
+   */
   fun pollUpdate(): IncrementalDecodeUpdate<P>? = synchronized(lock) {
     checkOpen()
     updateValues.fill(0)

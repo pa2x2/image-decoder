@@ -1,6 +1,6 @@
 #include "incremental/jxl_decoder.h"
 
-#include "incremental/color_transform.h"
+#include "color_transform.h"
 #include "incremental/image_canvas.h"
 
 #include <jxl/decode.h>
@@ -25,7 +25,8 @@ constexpr size_t kMinimumJxlFlushInputBytes = 256 * 1024;
 class IncrementalJxlDecoder final : public IncrementalFormatDecoder {
 public:
   explicit IncrementalJxlDecoder(const IncrementalDecodeOptionsNative& options)
-      : options(options), colorTransform(options),
+      : options(options),
+        colorTransform(open_target_profile(options.displayProfile)),
         decoder(JxlDecoderMake(nullptr)) {
     if (decoder == nullptr) {
       throw std::runtime_error("Failed to create incremental JXL decoder");
@@ -188,16 +189,12 @@ private:
                                                       basicInfo.ysize, output);
     hasAlpha = basicInfo.alpha_bits > 0;
     pixelFormat = JxlPixelFormat{
-        static_cast<uint32_t>(basicInfo.num_color_channels +
-                              (hasAlpha ? 1 : 0)),
+        // libjxl fills in opaque alpha for color images without any.
+        basicInfo.num_color_channels == 1 ? (hasAlpha ? 2u : 1u) : 4u,
         JXL_TYPE_UINT8,
         JXL_NATIVE_ENDIAN,
         0,
     };
-    if (pixelFormat.num_channels == 0 || pixelFormat.num_channels > 4) {
-      resourceUnsupported = true;
-      return;
-    }
     sampledSourceColumns.resize(canvas->outputWidth());
     for (uint32_t outputX = 0; outputX < canvas->outputWidth(); ++outputX) {
       sampledSourceColumns[outputX] = canvas->sourceXForOutput(outputX);
@@ -222,22 +219,16 @@ private:
             profileBytes.size()) != JXL_DEC_SUCCESS) {
       throw std::runtime_error("Failed to read incremental JXL color profile");
     }
+    const bool grayscale = basicInfo.num_color_channels == 1;
     cmsHPROFILE sourceProfile =
-        cmsOpenProfileFromMem(profileBytes.data(), profileBytes.size());
+        open_source_profile(profileBytes.data(), profileBytes.size(),
+                            grayscale ? cmsSigGrayData : cmsSigRgbData);
     if (sourceProfile == nullptr) {
       throw std::runtime_error("Incremental JXL color profile is invalid");
     }
-    const bool grayscale = basicInfo.num_color_channels == 1;
-    const auto colorSpace = cmsGetColorSpace(sourceProfile);
-    if ((grayscale && colorSpace != cmsSigGrayData) ||
-        (!grayscale && colorSpace != cmsSigRgbData)) {
-      cmsCloseProfile(sourceProfile);
-      throw std::runtime_error("Incremental JXL color profile has wrong space");
-    }
     const cmsUInt32Number inputType =
-        grayscale ? (hasAlpha ? TYPE_GRAYA_8 : TYPE_GRAY_8)
-                  : (hasAlpha ? TYPE_RGBA_8 : TYPE_RGB_8);
-    colorTransform.configure(sourceProfile, inputType, hasAlpha, !hasAlpha);
+        grayscale ? (hasAlpha ? TYPE_GRAYA_8 : TYPE_GRAY_8) : TYPE_RGBA_8;
+    colorTransform.configure(sourceProfile, inputType);
     colorConfigured = true;
   }
 
@@ -377,7 +368,7 @@ private:
   }
 
   IncrementalDecodeOptionsNative options;
-  IncrementalColorTransform colorTransform;
+  ColorTransform colorTransform;
   JxlDecoderPtr decoder;
   std::vector<uint8_t> pendingInput;
   std::vector<uint8_t> sampledInputPixels;
