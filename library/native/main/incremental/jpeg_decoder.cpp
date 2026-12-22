@@ -79,6 +79,13 @@ public:
     return IncrementalBackendResult::Accepted;
   }
 
+  void publishPending(const IncrementalUpdateSink& sink) override {
+    if (state == State::ProgressiveScans) {
+      renderArrivedScans();
+      publishSnapshot(sink);
+    }
+  }
+
 private:
   struct SuspendingSource {
     jpeg_source_mgr manager{};
@@ -115,9 +122,7 @@ private:
     ReadingHeader,
     Starting,
     BaselineRows,
-    ProgressiveReady,
-    ProgressiveRows,
-    ProgressiveFinishing,
+    ProgressiveScans,
     Finishing,
     Complete,
   };
@@ -136,7 +141,7 @@ private:
         if (!jpeg_start_decompress(&decompressor)) {
           return;
         }
-        state = progressive ? State::ProgressiveReady : State::BaselineRows;
+        state = progressive ? State::ProgressiveScans : State::BaselineRows;
         break;
       case State::BaselineRows:
         if (!readRows()) {
@@ -144,29 +149,15 @@ private:
         }
         state = State::Finishing;
         break;
-      case State::ProgressiveReady:
-        if (!startProgressivePass()) {
+      case State::ProgressiveScans:
+        if (!consumeScans()) {
           return;
         }
-        state = State::ProgressiveRows;
-        break;
-      case State::ProgressiveRows:
-        if (!readRows()) {
-          return;
-        }
-        state = State::ProgressiveFinishing;
-        break;
-      case State::ProgressiveFinishing:
+        renderScan(decompressor.input_scan_number);
         if (!jpeg_finish_output(&decompressor)) {
-          return;
+          throw std::runtime_error("Progressive JPEG has no last scan");
         }
-        lastOutputScan = decompressor.output_scan_number;
-        if (jpeg_input_complete(&decompressor) &&
-            lastOutputScan == decompressor.input_scan_number) {
-          state = State::Finishing;
-        } else {
-          state = State::ProgressiveReady;
-        }
+        state = State::Finishing;
         break;
       case State::Finishing:
         if (!jpeg_finish_decompress(&decompressor)) {
@@ -248,19 +239,54 @@ private:
     }
   }
 
-  bool startProgressivePass() {
-    int consumeResult;
+  // Decodes the input so far into coefficients. Returns whether it was the last
+  // of the image.
+  bool consumeScans() {
+    int result;
     do {
-      consumeResult = jpeg_consume_input(&decompressor);
-    } while (consumeResult != JPEG_SUSPENDED &&
-             consumeResult != JPEG_REACHED_EOI);
+      result = jpeg_consume_input(&decompressor);
+    } while (result != JPEG_SUSPENDED && result != JPEG_REACHED_EOI);
+    return result == JPEG_REACHED_EOI;
+  }
 
-    if (decompressor.input_scan_number <= lastOutputScan &&
-        !jpeg_input_complete(&decompressor)) {
-      return false;
+  // Shows the first scan as its rows arrive, and from then on the whole image
+  // once for each scan that is complete, or fewer when several completed since
+  // the last call. Rendering a scan shows every coefficient there is, those of
+  // the one still arriving included.
+  void renderArrivedScans() {
+    const int arrivingScan = decompressor.input_scan_number;
+    if (arrivingScan > 1) {
+      if (arrivingScan - 1 > renderedScan) {
+        renderScan(arrivingScan - 1);
+      }
+      return;
     }
-    return jpeg_start_output(&decompressor, decompressor.input_scan_number) ==
-           TRUE;
+    if (!outputStarted) {
+      startOutput(arrivingScan);
+    }
+    if (readRows()) {
+      renderedScan = arrivingScan;
+    }
+  }
+
+  // Renders the whole image, of which `scan` has arrived completely.
+  void renderScan(int scan) {
+    if (outputStarted && !jpeg_finish_output(&decompressor)) {
+      throw std::runtime_error("Progressive JPEG output did not end");
+    }
+    startOutput(scan);
+    if (!readRows()) {
+      throw std::runtime_error("Progressive JPEG scan is incomplete");
+    }
+    renderedScan = scan;
+  }
+
+  void startOutput(int scan) {
+    if (!jpeg_start_output(&decompressor, scan)) {
+      throw std::runtime_error("Progressive JPEG output did not start");
+    }
+    outputStarted = true;
+    canvas->restartRows();
   }
 
   bool readRows() {
@@ -328,7 +354,9 @@ private:
   std::vector<uint8_t> nativeRow;
   std::vector<uint8_t> rgbaRow;
   uint32_t inputComponents = 4;
-  int lastOutputScan = 0;
+  // The last scan the whole image was rendered from, counted from 1.
+  int renderedScan = 0;
+  bool outputStarted = false;
   bool progressive = false;
   bool complete = false;
 };

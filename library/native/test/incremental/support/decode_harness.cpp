@@ -93,6 +93,8 @@ decode_in_chunks(const IncrementalDecoderFactory& factory,
     if (trace.result != IncrementalBackendResult::Accepted) {
       break;
     }
+    // A consumer that asks for updates after every append.
+    decoder->publishPending(sink);
   }
   trace.consumedBytes = offset;
   return trace;

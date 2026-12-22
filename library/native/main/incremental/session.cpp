@@ -119,6 +119,9 @@ IncrementalAppendResult IncrementalDecoderSession::append(const uint8_t* bytes,
 }
 
 bool IncrementalDecoderSession::pollUpdate(IncrementalUpdate* update) {
+  if (updates.empty() && decoder != nullptr) {
+    publishPending();
+  }
   if (updates.empty()) {
     return false;
   }
@@ -197,6 +200,18 @@ void IncrementalDecoderSession::appendToDecoder(const uint8_t* bytes,
       decoder.reset();
       terminal = true;
     }
+  } catch (const std::exception& error) {
+    LOGW("Incremental decode failed: %s", error.what());
+    decoder.reset();
+    publishError(detectedFormat);
+  }
+}
+
+void IncrementalDecoderSession::publishPending() {
+  try {
+    decoder->publishPending([this](IncrementalUpdate&& update) {
+      publishUpdate(std::move(update));
+    });
   } catch (const std::exception& error) {
     LOGW("Incremental decode failed: %s", error.what());
     decoder.reset();
