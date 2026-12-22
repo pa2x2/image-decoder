@@ -6,7 +6,6 @@
 
 #include <array>
 #include <cstdint>
-#include <variant>
 
 // Averages every pixel of each sampleSize x sampleSize block of a region of an
 // Adam7-interlaced image, taking the pixels from the reduced rows of each pass
@@ -42,9 +41,8 @@ private:
   // The reduced columns of each pass that lie inside the region.
   std::array<uint32_t, kPasses> firstColumns;
   std::array<uint32_t, kPasses> endColumns;
-  // The sums are held for every output block until the last pass, so they are
-  // no wider than the total of one block needs.
-  std::variant<BoxBlockSums<uint32_t>, BoxBlockSums<uint64_t>> blocks;
+  // Held for every output block until the last pass.
+  AnyBoxBlockSums blocks;
 };
 
 #endif // IMAGEDECODER_ADAM7_BOX_DOWNSAMPLER_H

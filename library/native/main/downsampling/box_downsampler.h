@@ -23,7 +23,7 @@ private:
   uint32_t sampleSize;
   uint32_t components;
   uint32_t addedRows = 0;
-  BoxBlockSums<uint64_t> blocks;
+  AnyBoxBlockSums blocks;
 };
 
 #endif // IMAGEDECODER_BOX_DOWNSAMPLER_H
