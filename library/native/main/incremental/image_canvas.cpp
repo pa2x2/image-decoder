@@ -120,6 +120,8 @@ void IncrementalImageCanvas::updateSourceRow(uint32_t sourceY,
                       });
 }
 
+void IncrementalImageCanvas::restartRows() { rowResampler.restart(); }
+
 void IncrementalImageCanvas::writeOutputRow(uint32_t outputY,
                                             const uint8_t* rgba) {
   const size_t rowStart = static_cast<size_t>(outputY) * outputWidthValue;
