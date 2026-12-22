@@ -41,21 +41,14 @@ Java_tachiyomi_decoder_NativeImageDecoder_nativeNewInstance(
     return 0;
   }
 
-  cmsHPROFILE targetProfile = nullptr;
+  std::vector<uint8_t> profileBytes;
   if (icm_stream) {
-    int icm_stream_len = env->GetArrayLength(icm_stream);
-    if (icm_stream_len > 0) {
-      std::vector<uint8_t> icm_buf(icm_stream_len);
-      env->GetByteArrayRegion(icm_stream, 0, icm_stream_len,
-                              reinterpret_cast<jbyte*>(icm_buf.data()));
-
-      targetProfile = cmsOpenProfileFromMem(icm_buf.data(), icm_buf.size());
-    }
+    profileBytes.resize(env->GetArrayLength(icm_stream));
+    env->GetByteArrayRegion(icm_stream, 0,
+                            static_cast<jsize>(profileBytes.size()),
+                            reinterpret_cast<jbyte*>(profileBytes.data()));
   }
-
-  if (!targetProfile) {
-    targetProfile = cmsCreate_sRGBProfile();
-  }
+  cmsHPROFILE targetProfile = open_target_profile(profileBytes);
 
   BaseDecoder* decoder;
   try {
@@ -146,34 +139,11 @@ Java_tachiyomi_decoder_NativeImageDecoder_nativeDecode(
   }
 
   try {
-    const size_t pixelCount =
-        static_cast<size_t>(outRect.width) * outRect.height;
-    std::vector<uint8_t> out_buffer(pixelCount * 4);
-    uint8_t* pout_buffer = out_buffer.data();
-
-    decoder->decode(pout_buffer, outRect, inRect, sampleSize);
-
-    // Decoding and color management use straight alpha; the target is
-    // premultiplied. Rows are written one at a time, as the target's rows may
-    // be padded.
-    const size_t rowBytes = static_cast<size_t>(outRect.width) * 4;
-    const bool opaqueTransform = decoder->inType == TYPE_CMYK_8 ||
-                                 decoder->inType == TYPE_CMYK_8_REV ||
-                                 decoder->inType == TYPE_GRAY_8;
-    for (uint32_t row = 0; row < outRect.height; row++) {
-      const uint8_t* source = pout_buffer + row * rowBytes;
-      uint8_t* destination = locked.pixels + row * locked.stride;
-      if (decoder->useTransform) {
-        cmsDoTransform(decoder->transform, source, destination, outRect.width);
-        if (opaqueTransform) {
-          for (uint32_t i = 0; i < outRect.width; i++) {
-            destination[i * 4 + 3] = 255;
-          }
-        } else {
-          premultiply_rgba(destination, destination, outRect.width);
-        }
-      } else {
-        premultiply_rgba(source, destination, outRect.width);
+    decoder->decode(locked.pixels, locked.stride, outRect, inRect, sampleSize);
+    if (decoder->info.hasAlpha) {
+      for (uint32_t row = 0; row < outRect.height; row++) {
+        uint8_t* pixels = locked.pixels + row * locked.stride;
+        premultiply_rgba(pixels, pixels, outRect.width);
       }
     }
   } catch (std::exception& ex) {

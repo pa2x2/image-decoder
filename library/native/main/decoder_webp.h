@@ -14,12 +14,15 @@ public:
   WebpDecoder(std::shared_ptr<Stream>&& stream, bool cropBorders,
               cmsHPROFILE targetProfile);
 
-  void decode(uint8_t* outPixels, Rect outRect, Rect inRect,
-              uint32_t sampleSize);
+  void decode(uint8_t* outPixels, size_t outStride, Rect outRect, Rect inRect,
+              uint32_t sampleSize) override;
 
 private:
   ImageInfo parseInfo();
-  cmsHPROFILE getColorProfile();
+  void configureColors();
+
+  // Animated images, whose frames may mix lossy and lossless, count as lossy.
+  bool lossless = false;
 };
 
 #endif // IMAGEDECODER_DECODER_WEBP_H

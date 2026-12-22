@@ -1,7 +1,7 @@
 #include "incremental/animated_webp_decoder.h"
 
+#include "color_transform.h"
 #include "incremental/animation_canvas.h"
-#include "incremental/color_transform.h"
 
 #include <src/webp/decode.h>
 #include <src/webp/demux.h>
@@ -22,7 +22,8 @@ class IncrementalAnimatedWebpDecoder final : public IncrementalFormatDecoder {
 public:
   explicit IncrementalAnimatedWebpDecoder(
       const IncrementalDecodeOptionsNative& options)
-      : options(options), colorTransform(options) {}
+      : options(options),
+        colorTransform(open_target_profile(options.displayProfile)) {}
 
   IncrementalBackendResult append(const uint8_t* bytes, size_t size,
                                   bool endOfInput,
@@ -105,19 +106,11 @@ private:
       if (!WebPDemuxGetChunk(demux, "ICCP", 1, &profile)) {
         return false;
       }
-      sourceProfile =
-          cmsOpenProfileFromMem(profile.chunk.bytes, profile.chunk.size);
+      sourceProfile = open_source_profile(profile.chunk.bytes,
+                                          profile.chunk.size, cmsSigRgbData);
       WebPDemuxReleaseChunkIterator(&profile);
-      if (sourceProfile != nullptr &&
-          cmsGetColorSpace(sourceProfile) != cmsSigRgbData) {
-        cmsCloseProfile(sourceProfile);
-        sourceProfile = nullptr;
-      }
     }
-    if (sourceProfile == nullptr) {
-      sourceProfile = cmsCreate_sRGBProfile();
-    }
-    colorTransform.configure(sourceProfile, TYPE_RGBA_8, true, false);
+    colorTransform.configure(sourceProfile, TYPE_RGBA_8);
     std::array<uint8_t, 4> transformedBackground{};
     colorTransform.apply(backgroundRgba.data(), transformedBackground.data(),
                          1);
@@ -171,13 +164,10 @@ private:
       throw std::runtime_error("Failed to decode animated WebP frame");
     }
 
-    std::vector<uint8_t> transformedRow(
-        static_cast<size_t>(region.sourceWidth) * 4);
     for (uint32_t row = 0; row < region.sourceHeight; ++row) {
       uint8_t* pixels = decodedPixels.data() +
                         static_cast<size_t>(row) * region.sourceWidth * 4;
-      colorTransform.apply(pixels, transformedRow.data(), region.sourceWidth);
-      std::memcpy(pixels, transformedRow.data(), transformedRow.size());
+      colorTransform.apply(pixels, pixels, region.sourceWidth);
     }
 
     const auto blend = frame.blend_method == WEBP_MUX_NO_BLEND
@@ -222,7 +212,7 @@ private:
   }
 
   IncrementalDecodeOptionsNative options;
-  IncrementalColorTransform colorTransform;
+  ColorTransform colorTransform;
   std::vector<uint8_t> encodedInput;
   std::unique_ptr<IncrementalAnimationCanvas> canvas;
   uint32_t sourceWidth = 0;

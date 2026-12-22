@@ -7,12 +7,12 @@ include(pinned_libraries.cmake)
 
 add_library(imagedecoder SHARED
   alpha_premultiplication.cpp
+  color_transform.cpp
   pixel_target.cpp
   java_stream.cpp
   java_wrapper.cpp
   java_objects.cpp
   image_format.cpp
-  incremental/color_transform.cpp
   incremental/animation_canvas.cpp
   incremental/area_resampling.cpp
   incremental/area_row_resampler.cpp
@@ -23,6 +23,7 @@ add_library(imagedecoder SHARED
   incremental_java_wrapper.cpp
   borders.cpp
   downsampling/box_downsampler.cpp
+  rgba_region.cpp
 )
 
 target_include_directories(imagedecoder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

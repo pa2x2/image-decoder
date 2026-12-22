@@ -35,7 +35,8 @@ void require_regions_match_whole_image(bool lossless) {
         false, cmsCreate_sRGBProfile());
     const size_t stride = static_cast<size_t>(region.width) * 4;
     std::vector<uint8_t> pixels(stride * region.height);
-    decoder.decode(pixels.data(), region, region, 1);
+    decoder.decode(pixels.data(), static_cast<size_t>(region.width) * 4, region,
+                   region, 1);
 
     std::vector<uint8_t> expected(pixels.size());
     for (uint32_t row = 0; row < region.height; ++row) {

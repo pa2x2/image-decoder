@@ -28,8 +28,10 @@ void require_sampled_adam7_png_does_not_hold_the_region() {
   std::vector<uint8_t> output(static_cast<size_t>(outRect.width) *
                               outRect.height * components);
 
-  const size_t peak = peak_allocated_bytes_during(
-      [&] { decoder.decode(output.data(), outRect, inRect, sampleSize); });
+  const size_t peak = peak_allocated_bytes_during([&] {
+    decoder.decode(output.data(), static_cast<size_t>(outRect.width) * 4,
+                   outRect, inRect, sampleSize);
+  });
 
   const size_t regionBytes =
       static_cast<size_t>(inRect.width) * inRect.height * components;

@@ -32,14 +32,13 @@ public:
   PngDecoder(std::shared_ptr<Stream>&& stream, bool cropBorders,
              cmsHPROFILE targetProfile);
 
-  void decode(uint8_t* outPixels, Rect outRect, Rect inRect,
-              uint32_t sampleSize);
+  void decode(uint8_t* outPixels, size_t outStride, Rect outRect, Rect inRect,
+              uint32_t sampleSize) override;
 
 private:
   ImageInfo parseInfo();
   std::unique_ptr<PngDecodeSession> initDecodeSession();
-  cmsHPROFILE getColorProfile(png_struct* png, png_info* pinfo,
-                              uint8_t colorType);
+  void configureColors(png_struct* png, png_info* pinfo);
 };
 
 #endif // IMAGEDECODER_DECODER_PNG_H

@@ -1,7 +1,7 @@
 #include "incremental/gif_decoder.h"
 
+#include "color_transform.h"
 #include "incremental/animation_canvas.h"
-#include "incremental/color_transform.h"
 
 #include <algorithm>
 #include <array>
@@ -141,7 +141,8 @@ private:
 class IncrementalGifDecoder final : public IncrementalFormatDecoder {
 public:
   explicit IncrementalGifDecoder(const IncrementalDecodeOptionsNative& options)
-      : options(options), colorTransform(options) {}
+      : options(options),
+        colorTransform(open_target_profile(options.displayProfile)) {}
 
   IncrementalBackendResult append(const uint8_t* bytes, size_t size,
                                   bool endOfInput,
@@ -227,8 +228,7 @@ private:
     if (backgroundIndex < globalPalette.size()) {
       background = globalPalette[backgroundIndex];
     }
-    cmsHPROFILE sourceProfile = cmsCreate_sRGBProfile();
-    colorTransform.configure(sourceProfile, TYPE_RGBA_8, true, false);
+    colorTransform.configure(nullptr, TYPE_RGBA_8);
     std::array<uint8_t, 4> transformedBackground{};
     colorTransform.apply(background.data(), transformedBackground.data(), 1);
     canvas = std::make_unique<IncrementalAnimationCanvas>(
@@ -361,7 +361,6 @@ private:
     }
 
     std::vector<uint8_t> framePixels(static_cast<size_t>(width) * height * 4);
-    std::vector<uint8_t> transformedRow(static_cast<size_t>(width) * 4);
     for (uint32_t sourceY = 0; sourceY < height; ++sourceY) {
       const uint8_t* rowIndices =
           indices.data() +
@@ -379,8 +378,7 @@ private:
         }
         std::copy(color.begin(), color.end(), output + sourceX * 4);
       }
-      colorTransform.apply(output, transformedRow.data(), width);
-      std::memcpy(output, transformedRow.data(), transformedRow.size());
+      colorTransform.apply(output, output, width);
     }
 
     const auto blend = IncrementalBlendOperationNative::Over;
@@ -457,7 +455,7 @@ private:
   }
 
   IncrementalDecodeOptionsNative options;
-  IncrementalColorTransform colorTransform;
+  ColorTransform colorTransform;
   std::vector<uint8_t> input;
   std::vector<std::array<uint8_t, 4>> globalPalette;
   std::unique_ptr<IncrementalAnimationCanvas> canvas;

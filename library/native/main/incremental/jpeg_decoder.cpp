@@ -1,7 +1,7 @@
 #include "incremental/jpeg_decoder.h"
 
 #include "cmyk.h"
-#include "incremental/color_transform.h"
+#include "color_transform.h"
 #include "incremental/image_canvas.h"
 #include "jpeglib.h"
 
@@ -18,7 +18,8 @@ namespace {
 class IncrementalJpegDecoder final : public IncrementalFormatDecoder {
 public:
   explicit IncrementalJpegDecoder(const IncrementalDecodeOptionsNative& options)
-      : options(options), colorTransform(options) {
+      : options(options),
+        colorTransform(open_target_profile(options.displayProfile)) {
     decompressor.err = jpeg_std_error(&errorManager);
     errorManager.error_exit = [](j_common_ptr info) {
       char message[JMSG_LENGTH_MAX];
@@ -212,25 +213,18 @@ private:
   }
 
   void configureColorTransform() {
+    const bool cmyk = decompressor.jpeg_color_space == JCS_CMYK ||
+                      decompressor.jpeg_color_space == JCS_YCCK;
+    const bool grayscale = decompressor.jpeg_color_space == JCS_GRAYSCALE;
     JOCTET* profileBytes = nullptr;
     unsigned int profileSize = 0;
     cmsHPROFILE sourceProfile = nullptr;
     if (jpeg_read_icc_profile(&decompressor, &profileBytes, &profileSize)) {
-      sourceProfile = cmsOpenProfileFromMem(profileBytes, profileSize);
+      sourceProfile = open_source_profile(profileBytes, profileSize,
+                                          cmyk        ? cmsSigCmykData
+                                          : grayscale ? cmsSigGrayData
+                                                      : cmsSigRgbData);
       std::free(profileBytes);
-    }
-
-    const bool cmyk = decompressor.jpeg_color_space == JCS_CMYK ||
-                      decompressor.jpeg_color_space == JCS_YCCK;
-    const bool grayscale = decompressor.jpeg_color_space == JCS_GRAYSCALE;
-    if (sourceProfile != nullptr) {
-      const cmsColorSpaceSignature space = cmsGetColorSpace(sourceProfile);
-      if ((cmyk && space != cmsSigCmykData) ||
-          (grayscale && space != cmsSigGrayData) ||
-          (!cmyk && !grayscale && space != cmsSigRgbData)) {
-        cmsCloseProfile(sourceProfile);
-        sourceProfile = nullptr;
-      }
     }
 
     if (cmyk) {
@@ -238,28 +232,20 @@ private:
         sourceProfile = cmsOpenProfileFromMem(CMYK_USWebCoatedSWOP_icc,
                                               CMYK_USWebCoatedSWOP_icc_len);
       }
-      inputType = decompressor.saw_Adobe_marker ? TYPE_CMYK_8_REV : TYPE_CMYK_8;
       inputComponents = 4;
       decompressor.out_color_space = JCS_CMYK;
-      colorTransform.configure(sourceProfile, inputType, false, true);
-      return;
-    }
-
-    if (grayscale && sourceProfile != nullptr) {
-      inputType = TYPE_GRAY_8;
+      colorTransform.configure(sourceProfile, decompressor.saw_Adobe_marker
+                                                  ? TYPE_CMYK_8_REV
+                                                  : TYPE_CMYK_8);
+    } else if (grayscale && sourceProfile != nullptr) {
       inputComponents = 1;
       decompressor.out_color_space = JCS_GRAYSCALE;
-      colorTransform.configure(sourceProfile, inputType, false, true);
-      return;
+      colorTransform.configure(sourceProfile, TYPE_GRAY_8);
+    } else {
+      inputComponents = 4;
+      decompressor.out_color_space = JCS_EXT_RGBA;
+      colorTransform.configure(sourceProfile, TYPE_RGBA_8);
     }
-
-    if (sourceProfile == nullptr) {
-      sourceProfile = cmsCreate_sRGBProfile();
-    }
-    inputType = TYPE_RGBA_8;
-    inputComponents = 4;
-    decompressor.out_color_space = JCS_EXT_RGBA;
-    colorTransform.configure(sourceProfile, inputType, true, false);
   }
 
   bool startProgressivePass() {
@@ -332,7 +318,7 @@ private:
   }
 
   IncrementalDecodeOptionsNative options;
-  IncrementalColorTransform colorTransform;
+  ColorTransform colorTransform;
   jpeg_decompress_struct decompressor{};
   jpeg_error_mgr errorManager{};
   SuspendingSource source{};
@@ -341,7 +327,6 @@ private:
   std::unique_ptr<IncrementalImageCanvas> canvas;
   std::vector<uint8_t> nativeRow;
   std::vector<uint8_t> rgbaRow;
-  cmsUInt32Number inputType = TYPE_RGBA_8;
   uint32_t inputComponents = 4;
   int lastOutputScan = 0;
   bool progressive = false;

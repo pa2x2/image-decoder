@@ -4,7 +4,7 @@
 
 #include "decoder_heif.h"
 #include "alpha_premultiplication.h"
-#include "downsampling/box_downsampler.h"
+#include "rgba_region.h"
 #include <cstring>
 #include <stdexcept>
 
@@ -92,6 +92,7 @@ ImageInfo HeifDecoder::parseInfo() {
         .imageWidth = imageWidth,
         .imageHeight = imageHeight,
         .isAnimated = false,
+        .hasAlpha = handle.has_alpha_channel(),
         .bounds = bounds,
     };
   } catch (heif::Error& error) {
@@ -99,64 +100,34 @@ ImageInfo HeifDecoder::parseInfo() {
   }
 }
 
-cmsHPROFILE HeifDecoder::getColorProfile(heif::ImageHandle handle) {
-  auto im_handle = handle.get_raw_image_handle();
-  size_t icc_size = heif_image_handle_get_raw_color_profile_size(im_handle);
-  if (icc_size == 0) {
-    return nullptr;
+void HeifDecoder::configureColors(const heif::ImageHandle& handle) {
+  const auto* rawHandle = handle.get_raw_image_handle();
+  std::vector<uint8_t> profile(
+      heif_image_handle_get_raw_color_profile_size(rawHandle));
+  if (!profile.empty()) {
+    heif_image_handle_get_raw_color_profile(rawHandle, profile.data());
+    if (auto gray = open_source_profile(profile.data(), profile.size(),
+                                        cmsSigGrayData)) {
+      colors.configure(gray, TYPE_GRAY_IN_RGBA_8);
+      return;
+    }
   }
-  std::vector<uint8_t> icc_profile(icc_size);
-  heif_image_handle_get_raw_color_profile(im_handle, icc_profile.data());
-
-  cmsHPROFILE src_profile = cmsOpenProfileFromMem(icc_profile.data(), icc_size);
-  cmsColorSpaceSignature profileSpace = cmsGetColorSpace(src_profile);
-  int chromabits = handle.get_chroma_bits_per_pixel();
-
-  if (profileSpace != cmsSigRgbData && profileSpace != cmsSigGrayData) {
-    cmsCloseProfile(src_profile);
-    return nullptr;
-  }
-
-  return src_profile;
+  colors.configure(
+      open_source_profile(profile.data(), profile.size(), cmsSigRgbData),
+      TYPE_RGBA_8);
 }
 
-void HeifDecoder::decode(uint8_t* outPixels, Rect outRect, Rect inRect,
-                         uint32_t sampleSize) {
+void HeifDecoder::decode(uint8_t* outPixels, size_t outStride, Rect outRect,
+                         Rect inRect, uint32_t sampleSize) {
   // Decode full image (regions, subsamples or row by row are not supported
   // sadly)
   heif::Image img;
   try {
     auto ctx = init_heif_context(stream.get());
     auto handle = ctx.get_primary_image_handle();
-
-    cmsHPROFILE src_profile = getColorProfile(handle);
-    if (!src_profile) {
-      src_profile = cmsCreate_sRGBProfile(); // assume sRGB
-    }
-
-    useTransform = true;
-
-    cmsColorSpaceSignature profileSpace = cmsGetColorSpace(src_profile);
-
-    if (profileSpace == cmsSigRgbData) {
-      inType = TYPE_RGBA_8;
-    } else {
-      if (handle.has_alpha_channel()) {
-        inType = TYPE_GRAYA_8;
-      } else {
-        inType = TYPE_GRAY_8;
-      }
-    }
-
+    configureColorsOnce([&] { configureColors(handle); });
     img =
         handle.decode_image(heif_colorspace_RGB, heif_chroma_interleaved_RGBA);
-
-    transform =
-        cmsCreateTransform(src_profile, inType, targetProfile, TYPE_RGBA_8,
-                           cmsGetHeaderRenderingIntent(src_profile),
-                           inType != TYPE_GRAY_8 ? cmsFLAGS_COPY_ALPHA : 0);
-
-    cmsCloseProfile(src_profile);
   } catch (heif::Error& error) {
     throw std::runtime_error(error.get_message());
   }
@@ -175,45 +146,7 @@ void HeifDecoder::decode(uint8_t* outPixels, Rect outRect, Rect inRect,
 
   // Rows may be padded past their pixels, so the region starts 4 bytes per
   // pixel into each row, not a share of the stride.
-  const size_t inStride = stride;
-  const size_t inStrideOffset = static_cast<size_t>(inRect.x) * 4;
-  auto inPixelsPos = inPixels + inStride * inRect.y;
-
-  // Calculate output stride
-  uint32_t outStride = outRect.width * 4;
-  uint8_t* outPixelsPos = outPixels;
-
-  if (sampleSize == 1) {
-    for (uint32_t i = 0; i < outRect.height; i++) {
-      // Apply row conversion function to the following row
-      memcpy(outPixelsPos, inPixelsPos + inStrideOffset, outStride);
-
-      // Shift row to read and write
-      inPixelsPos += inStride;
-      outPixelsPos += outStride;
-    }
-  } else {
-    BoxDownsampler downsampler(outRect.width, sampleSize, 4, true);
-    for (uint32_t i = 0; i < outRect.height; ++i) {
-      for (uint32_t row = 0; row < sampleSize; ++row) {
-        downsampler.addRow(inPixelsPos + inStrideOffset);
-        inPixelsPos += inStride;
-      }
-      downsampler.writeRow(outPixelsPos);
-      outPixelsPos += outStride;
-    }
-  }
-
-  if (inType == TYPE_GRAY_8) {
-    for (uint32_t i = 0; i < outRect.width * outRect.height; i++) {
-      outPixels[i] = outPixels[i * 4];
-    }
-  }
-
-  if (inType == TYPE_GRAYA_8) {
-    for (uint32_t i = 0; i < outRect.width * outRect.height; i++) {
-      outPixels[i * 2 + 0] = outPixels[i * 4 + 0];
-      outPixels[i * 2 + 1] = outPixels[i * 4 + 3];
-    }
-  }
+  write_rgba_region(
+      inPixels + stride * inRect.y + static_cast<size_t>(inRect.x) * 4, stride,
+      colors, info.hasAlpha, outPixels, outStride, outRect, sampleSize);
 }

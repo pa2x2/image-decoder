@@ -16,12 +16,12 @@ public:
   HeifDecoder(std::shared_ptr<Stream>&& stream, bool cropBorders,
               cmsHPROFILE targetProfile);
 
-  void decode(uint8_t* outPixels, Rect outRect, Rect inRect,
-              uint32_t sampleSize);
+  void decode(uint8_t* outPixels, size_t outStride, Rect outRect, Rect inRect,
+              uint32_t sampleSize) override;
 
 private:
   ImageInfo parseInfo();
-  cmsHPROFILE getColorProfile(heif::ImageHandle handle);
+  void configureColors(const heif::ImageHandle& handle);
 };
 
 #endif // IMAGEDECODER_DECODER_HEIF_H

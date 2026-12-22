@@ -1,7 +1,7 @@
 #include "incremental/webp_decoder.h"
 
+#include "color_transform.h"
 #include "incremental/animated_webp_decoder.h"
-#include "incremental/color_transform.h"
 #include "incremental/image_canvas.h"
 
 #include <src/webp/decode.h>
@@ -30,7 +30,8 @@ class IncrementalStaticWebpDecoder final : public IncrementalFormatDecoder {
 public:
   explicit IncrementalStaticWebpDecoder(
       const IncrementalDecodeOptionsNative& options)
-      : options(options), colorTransform(options) {
+      : options(options),
+        colorTransform(open_target_profile(options.displayProfile)) {
     if (!WebPInitDecoderConfig(&config)) {
       throw std::runtime_error("Failed to initialize incremental WebP config");
     }
@@ -156,20 +157,10 @@ private:
     config.output.u.RGBA.size = decodedPixels.size();
     config.output.is_external_memory = 1;
 
-    cmsHPROFILE sourceProfile = nullptr;
-    if (!profileBytes.empty()) {
-      sourceProfile =
-          cmsOpenProfileFromMem(profileBytes.data(), profileBytes.size());
-      if (sourceProfile != nullptr &&
-          cmsGetColorSpace(sourceProfile) != cmsSigRgbData) {
-        cmsCloseProfile(sourceProfile);
-        sourceProfile = nullptr;
-      }
-    }
-    if (sourceProfile == nullptr) {
-      sourceProfile = cmsCreate_sRGBProfile();
-    }
-    colorTransform.configure(sourceProfile, TYPE_RGBA_8, true, false);
+    colorTransform.configure(open_source_profile(profileBytes.data(),
+                                                 profileBytes.size(),
+                                                 cmsSigRgbData),
+                             TYPE_RGBA_8);
 
     canvas = std::make_unique<IncrementalImageCanvas>(
         outputDimensions.width, outputDimensions.height, outputDimensions);
@@ -254,7 +245,7 @@ private:
   }
 
   IncrementalDecodeOptionsNative options;
-  IncrementalColorTransform colorTransform;
+  ColorTransform colorTransform;
   WebPDecoderConfig config{};
   WebPIDecoder* decoder = nullptr;
   std::vector<uint8_t> pendingInput;
